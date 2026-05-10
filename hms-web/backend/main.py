@@ -1,14 +1,81 @@
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy import create_engine, Column, String, Float, DateTime, Boolean, Text, Integer
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker, Session
+import json
 
-from HMS import Patient, MedicalRecord, VitalSigns, RiskScorer, Alert, Account, Employee
+from HMS import MedicalRecord, VitalSigns, RiskScorer, Alert, Account, Employee, Patient
 
+# Database setup
+DATABASE_URL = "sqlite:///./hms.db"
+engine       = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(bind=engine)
+Base         = declarative_base()
+
+# Database models
+class DBPatient(Base):
+    __tablename__ = "patients"
+    patient_id        = Column(String, primary_key=True)
+    name              = Column(String)
+    phone             = Column(String, default="")
+    email             = Column(String, default="")
+    emergency_contact = Column(String, default="")
+    id_type           = Column(String, default="")
+    id_number         = Column(String, default="")
+    diagnoses         = Column(Text, default="[]")
+    prescriptions     = Column(Text, default="[]")
+    visit_history     = Column(Text, default="[]")
+
+class DBVital(Base):
+    __tablename__ = "vitals"
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id    = Column(String)
+    heart_rate    = Column(Float)
+    bp_systolic   = Column(Float)
+    bp_diastolic  = Column(Float)
+    oxygen_level  = Column(Float)
+    temperature   = Column(Float)
+    timestamp     = Column(DateTime, default=datetime.utcnow)
+
+class DBAlert(Base):
+    __tablename__ = "alerts"
+    alert_id      = Column(String, primary_key=True)
+    patient_id    = Column(String)
+    patient_name  = Column(String)
+    risk_level    = Column(String)
+    flags         = Column(Text, default="[]")
+    status        = Column(String, default="active")
+    timestamp     = Column(DateTime, default=datetime.utcnow)
+
+class DBAppointment(Base):
+    __tablename__ = "appointments"
+    appt_id      = Column(String, primary_key=True)
+    patient_id   = Column(String)
+    patient_name = Column(String)
+    date         = Column(String)
+    time         = Column(String)
+    reason       = Column(String, default="—")
+    status       = Column(String, default="Scheduled")
+    doctor_id    = Column(String)
+
+# Create all tables
+Base.metadata.create_all(bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# App setup
 app = FastAPI(title="Hospital Management System API")
 
 app.add_middleware(
@@ -19,19 +86,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-SECRET_KEY = "hms-dev-secret"
-ALGORITHM  = "HS256"
+SECRET_KEY  = "hms-dev-secret"
+ALGORITHM   = "HS256"
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-bearer = HTTPBearer()
+bearer      = HTTPBearer()
+SCORER      = RiskScorer("RS001")
 
-ACCOUNTS  = {}
-PATIENTS  = {}
-VITALS    = {}
-ALERTS    = []
-DIAGNOSES = {}
-PRESCS    = {}
-APPTS     = []
-SCORER    = RiskScorer("RS001")
+# In-memory accounts (SQLite accounts table comes later)
+ACCOUNTS = {}
 
 def seed():
     for eid, pwd, role in [
@@ -55,6 +117,7 @@ def current_user(creds: HTTPAuthorizationCredentials = Depends(bearer)):
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
+# Auth
 class LoginRequest(BaseModel):
     employee_id: str
     password: str
@@ -71,6 +134,7 @@ def login(body: LoginRequest):
     token = create_token({"sub": acc.employee_id, "role": acc.role})
     return {"access_token": token, "role": acc.role, "employee_id": acc.employee_id}
 
+# Patients
 class PatientIn(BaseModel):
     patient_id: str
     name: str
@@ -81,41 +145,50 @@ class PatientIn(BaseModel):
     id_number: Optional[str] = ""
 
 @app.get("/patients")
-def list_patients(user=Depends(current_user)):
+def list_patients(db: Session = Depends(get_db), user=Depends(current_user)):
+    patients = db.query(DBPatient).all()
+    alerts   = db.query(DBAlert).filter(DBAlert.status == "active").all()
+    active_pids = {a.patient_id for a in alerts}
     return [{
-        "patient_id": pid, "name": p.name, "phone": p.phone,
-        "email": p.email,
-        "diagnoses": len(DIAGNOSES.get(pid, [])),
-        "prescriptions": len(PRESCS.get(pid, [])),
-        "has_alert": any(a.patient.patient_id == pid and a.status == "active" for a in ALERTS),
-    } for pid, p in PATIENTS.items()]
+        "patient_id":    p.patient_id,
+        "name":          p.name,
+        "phone":         p.phone,
+        "email":         p.email,
+        "diagnoses":     len(json.loads(p.diagnoses)),
+        "prescriptions": len(json.loads(p.prescriptions)),
+        "has_alert":     p.patient_id in active_pids,
+    } for p in patients]
 
 @app.post("/patients")
-def add_patient(body: PatientIn, user=Depends(current_user)):
-    if body.patient_id in PATIENTS:
+def add_patient(body: PatientIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    if db.query(DBPatient).filter(DBPatient.patient_id == body.patient_id).first():
         raise HTTPException(status_code=409, detail="Patient ID already exists")
-    record  = MedicalRecord(f"MR{body.patient_id}", body.patient_id)
-    patient = Patient(body.patient_id, body.name, body.phone, body.email,
-                      body.emergency_contact, body.id_type, body.id_number, record)
-    PATIENTS[body.patient_id]  = patient
-    VITALS[body.patient_id]    = VitalSigns(f"VS{body.patient_id}", patient)
-    DIAGNOSES[body.patient_id] = []
-    PRESCS[body.patient_id]    = []
+    patient = DBPatient(
+        patient_id=body.patient_id, name=body.name, phone=body.phone,
+        email=body.email, emergency_contact=body.emergency_contact,
+        id_type=body.id_type, id_number=body.id_number,
+    )
+    db.add(patient)
+    db.commit()
     return {"message": f"Patient {body.name} registered"}
 
 @app.get("/patients/{pid}")
-def get_patient(pid: str, user=Depends(current_user)):
-    p = PATIENTS.get(pid)
+def get_patient(pid: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
     return {
-        "patient_id": pid, "name": p.name, "phone": p.phone,
-        "email": p.email, "emergency_contact": p.emergency_contact,
-        "diagnoses": DIAGNOSES.get(pid, []),
-        "prescriptions": PRESCS.get(pid, []),
-        "visit_history": p.medical_record.visithistory,
+        "patient_id":        p.patient_id,
+        "name":              p.name,
+        "phone":             p.phone,
+        "email":             p.email,
+        "emergency_contact": p.emergency_contact,
+        "diagnoses":         json.loads(p.diagnoses),
+        "prescriptions":     json.loads(p.prescriptions),
+        "visit_history":     json.loads(p.visit_history),
     }
 
+# Vitals
 class VitalsIn(BaseModel):
     heart_rate: float
     bp_systolic: float
@@ -124,66 +197,102 @@ class VitalsIn(BaseModel):
     temperature: float
 
 @app.post("/patients/{pid}/vitals")
-def add_vitals(pid: str, body: VitalsIn, user=Depends(current_user)):
-    if pid not in PATIENTS:
+def add_vitals(pid: str, body: VitalsIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
+    if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    vs = VITALS[pid]
-    vs.add_reading(body.heart_rate, body.bp_systolic, body.bp_diastolic,
-                   body.oxygen_level, body.temperature)
+
+    vital = DBVital(
+        patient_id=pid, heart_rate=body.heart_rate,
+        bp_systolic=body.bp_systolic, bp_diastolic=body.bp_diastolic,
+        oxygen_level=body.oxygen_level, temperature=body.temperature,
+    )
+    db.add(vital)
+
+    # Run prediction pipeline
+    record  = MedicalRecord(f"MR{pid}", pid)
+    patient = Patient(pid, p.name, p.phone, p.email, p.emergency_contact, p.id_type, p.id_number, record)
+    vs      = VitalSigns(f"VS{pid}", patient)
+    vs.add_reading(body.heart_rate, body.bp_systolic, body.bp_diastolic, body.oxygen_level, body.temperature)
     risk_level, flags = SCORER.assess_patient(vs)
+
     if risk_level in ["Moderate", "High", "Critical"]:
-        alert = Alert(f"ALT{len(ALERTS)+1:03d}", PATIENTS[pid], risk_level, flags)
-        ALERTS.append(alert)
+        alert_count = db.query(DBAlert).count()
+        alert = DBAlert(
+            alert_id=f"ALT{alert_count+1:03d}",
+            patient_id=pid, patient_name=p.name,
+            risk_level=risk_level, flags=json.dumps(flags),
+        )
+        db.add(alert)
+
+    db.commit()
     return {"message": "Vitals recorded", "risk_level": risk_level, "flags": flags}
 
 @app.get("/patients/{pid}/vitals")
-def get_vitals(pid: str, user=Depends(current_user)):
-    if pid not in VITALS:
-        raise HTTPException(status_code=404, detail="No vitals found")
-    return VITALS[pid].get_all_readings()
-
-@app.get("/alerts")
-def list_alerts(user=Depends(current_user)):
+def get_vitals(pid: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    vitals = db.query(DBVital).filter(DBVital.patient_id == pid).all()
     return [{
-        "alert_id": a.alert_id, "patient_id": a.patient.patient_id,
-        "patient_name": a.patient.name, "risk_level": a.risk_level,
-        "flags": a.flags, "status": a.status,
-        "timestamp": a.timestamp.isoformat(),
-    } for a in ALERTS]
+        "heart_rate":             v.heart_rate,
+        "blood_pressure_systolic":  v.bp_systolic,
+        "blood_pressure_diastolic": v.bp_diastolic,
+        "oxygen_level":           v.oxygen_level,
+        "temperature":            v.temperature,
+        "timestamp":              v.timestamp.isoformat(),
+    } for v in vitals]
+
+# Alerts
+@app.get("/alerts")
+def list_alerts(db: Session = Depends(get_db), user=Depends(current_user)):
+    alerts = db.query(DBAlert).all()
+    return [{
+        "alert_id":     a.alert_id,
+        "patient_id":   a.patient_id,
+        "patient_name": a.patient_name,
+        "risk_level":   a.risk_level,
+        "flags":        json.loads(a.flags),
+        "status":       a.status,
+        "timestamp":    a.timestamp.isoformat(),
+    } for a in alerts]
 
 @app.patch("/alerts/{alert_id}/acknowledge")
-def acknowledge_alert(alert_id: str, user=Depends(current_user)):
-    for a in ALERTS:
-        if a.alert_id == alert_id:
-            dummy = Employee(user["sub"], "Staff", user["role"], "B001", "", "")
-            a.acknowledge(dummy)
-            return {"message": "Acknowledged"}
-    raise HTTPException(status_code=404, detail="Alert not found")
+def acknowledge_alert(alert_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    a = db.query(DBAlert).filter(DBAlert.alert_id == alert_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    a.status = "acknowledged"
+    db.commit()
+    return {"message": "Acknowledged"}
 
 @app.patch("/alerts/{alert_id}/resolve")
-def resolve_alert(alert_id: str, user=Depends(current_user)):
-    for a in ALERTS:
-        if a.alert_id == alert_id:
-            dummy = Employee(user["sub"], "Staff", user["role"], "B001", "", "")
-            a.resolve(dummy)
-            return {"message": "Resolved"}
-    raise HTTPException(status_code=404, detail="Alert not found")
+def resolve_alert(alert_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    a = db.query(DBAlert).filter(DBAlert.alert_id == alert_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    a.status = "resolved"
+    db.commit()
+    return {"message": "Resolved"}
 
+# Diagnoses
 class DiagnosisIn(BaseModel):
     condition: str
     notes: Optional[str] = ""
 
 @app.post("/patients/{pid}/diagnoses")
-def add_diagnosis(pid: str, body: DiagnosisIn, user=Depends(current_user)):
-    if pid not in PATIENTS:
+def add_diagnosis(pid: str, body: DiagnosisIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
+    if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    entry = f"[{timestamp}] {body.condition}"
-    if body.notes: entry += f" — {body.notes}"
-    DIAGNOSES[pid].append(entry)
-    PATIENTS[pid].medical_record.add_diagnoses(entry)
+    entry     = f"[{timestamp}] {body.condition}"
+    if body.notes:
+        entry += f" — {body.notes}"
+    diagnoses = json.loads(p.diagnoses)
+    diagnoses.append(entry)
+    p.diagnoses = json.dumps(diagnoses)
+    db.commit()
     return {"message": "Diagnosis saved"}
 
+# Prescriptions
 class PrescriptionIn(BaseModel):
     medication: str
     dosage: Optional[str] = ""
@@ -192,31 +301,40 @@ class PrescriptionIn(BaseModel):
     instructions: Optional[str] = ""
 
 @app.post("/patients/{pid}/prescriptions")
-def add_prescription(pid: str, body: PrescriptionIn, user=Depends(current_user)):
-    if pid not in PATIENTS:
+def add_prescription(pid: str, body: PrescriptionIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
+    if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    parts = [f"[{timestamp}]", body.medication]
+    parts     = [f"[{timestamp}]", body.medication]
     if body.dosage:       parts.append(body.dosage)
-    if body.frequency:    parts.append(f"× {body.frequency}")
+    if body.frequency:    parts.append(f"x {body.frequency}")
     if body.duration:     parts.append(f"for {body.duration}")
     if body.instructions: parts.append(f"— {body.instructions}")
-    entry = "  ".join(parts)
-    PRESCS[pid].append(entry)
-    PATIENTS[pid].medical_record.add_prescription(entry)
+    entry         = "  ".join(parts)
+    prescriptions = json.loads(p.prescriptions)
+    prescriptions.append(entry)
+    p.prescriptions = json.dumps(prescriptions)
+    db.commit()
     return {"message": "Prescription saved"}
 
+# Visit Notes
 class VisitNoteIn(BaseModel):
     note: str
 
 @app.post("/patients/{pid}/notes")
-def add_note(pid: str, body: VisitNoteIn, user=Depends(current_user)):
-    if pid not in PATIENTS:
+def add_note(pid: str, body: VisitNoteIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
+    if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    entry = f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {body.note}"
-    PATIENTS[pid].medical_record.add_visit(entry)
+    entry        = f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {body.note}"
+    visit_history = json.loads(p.visit_history)
+    visit_history.append(entry)
+    p.visit_history = json.dumps(visit_history)
+    db.commit()
     return {"message": "Note saved"}
 
+# Appointments
 class AppointmentIn(BaseModel):
     patient_id: str
     date: str
@@ -224,31 +342,41 @@ class AppointmentIn(BaseModel):
     reason: Optional[str] = "—"
 
 @app.get("/appointments")
-def list_appointments(user=Depends(current_user)):
-    return APPTS
+def list_appointments(db: Session = Depends(get_db), user=Depends(current_user)):
+    return [{
+        "appt_id":      a.appt_id,
+        "patient_id":   a.patient_id,
+        "patient_name": a.patient_name,
+        "date":         a.date,
+        "time":         a.time,
+        "reason":       a.reason,
+        "status":       a.status,
+        "doctor_id":    a.doctor_id,
+    } for a in db.query(DBAppointment).all()]
 
 @app.post("/appointments")
-def book_appointment(body: AppointmentIn, user=Depends(current_user)):
-    if body.patient_id not in PATIENTS:
+def book_appointment(body: AppointmentIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == body.patient_id).first()
+    if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    appt = {
-        "appt_id": f"APT{len(APPTS)+1:03d}",
-        "patient_id": body.patient_id,
-        "patient_name": PATIENTS[body.patient_id].name,
-        "date": body.date, "time": body.time,
-        "reason": body.reason, "status": "Scheduled",
-        "doctor_id": user["sub"],
-    }
-    APPTS.append(appt)
-    return appt
+    count = db.query(DBAppointment).count()
+    appt  = DBAppointment(
+        appt_id=f"APT{count+1:03d}", patient_id=body.patient_id,
+        patient_name=p.name, date=body.date, time=body.time,
+        reason=body.reason, doctor_id=user["sub"],
+    )
+    db.add(appt)
+    db.commit()
+    return {"message": "Appointment booked", "appt_id": appt.appt_id}
 
 @app.patch("/appointments/{appt_id}")
-def update_appointment(appt_id: str, status: str, user=Depends(current_user)):
-    for a in APPTS:
-        if a["appt_id"] == appt_id:
-            a["status"] = status
-            return {"message": "Updated"}
-    raise HTTPException(status_code=404, detail="Not found")
+def update_appointment(appt_id: str, status: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    a = db.query(DBAppointment).filter(DBAppointment.appt_id == appt_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    a.status = status
+    db.commit()
+    return {"message": "Updated"}
 
 @app.get("/")
 def root():
