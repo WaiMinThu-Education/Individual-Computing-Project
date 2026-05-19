@@ -62,6 +62,30 @@ const ID_EXAMPLES = {
   'Student Pass':    'e.g. SP1234567',
 }
 
+  // Phone input with country code dropdown
+  function PhoneInput({ label, fieldKey, fieldValue, codeValue, onCodeChange, onChange, error }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <label style={{ display: 'block', fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 }}>{label}</label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <select value={codeValue} onChange={e => onCodeChange(e.target.value)}
+          style={{ padding: '8px 6px', borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}>
+          {COUNTRY_CODES.map(c => (
+            <option key={c.code} value={c.code}>{c.code} {c.country}</option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={fieldValue}
+          onChange={e => onChange(fieldKey, e.target.value)}
+          placeholder={`${COUNTRY_CODES.find(c => c.code === codeValue)?.digits} digits`}
+          style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: `1px solid ${error ? '#D32F2F' : COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}
+        />
+      </div>
+      {error && <p style={{ color: '#D32F2F', fontSize: 11, marginTop: 3 }}>{error}</p>}
+    </div>
+  )
+}
 function Patients() {
   const [patients, setPatients] = useState([])
   const [form, setForm] = useState({
@@ -146,30 +170,7 @@ function Patients() {
       : null
   }
 
-  // Phone input with country code dropdown
-  function PhoneInput({ label, fieldKey, codeValue, onCodeChange }) {
-    return (
-      <div style={{ marginBottom: 12 }}>
-        <label style={{ display: 'block', fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 }}>{label}</label>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <select value={codeValue} onChange={e => onCodeChange(e.target.value)}
-            style={{ padding: '8px 6px', borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}>
-            {COUNTRY_CODES.map(c => (
-              <option key={c.code} value={c.code}>{c.code} {c.country}</option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={form[fieldKey]}
-            onChange={e => setForm(p => ({ ...p, [fieldKey]: e.target.value }))}
-            placeholder={`${COUNTRY_CODES.find(c => c.code === codeValue)?.digits} digits`}
-            style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: `1px solid ${errors[fieldKey] ? '#D32F2F' : COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}
-          />
-        </div>
-        <FieldError field={fieldKey} />
-      </div>
-    )
-  }
+
 
   return (
     <div>
@@ -248,15 +249,21 @@ function Patients() {
           <PhoneInput
             label="Phone Number"
             fieldKey="phone"
+            fieldValue={form.phone}
             codeValue={phoneCode}
             onCodeChange={setPhoneCode}
-          />
+            onChange={(key, val) => setForm(p => ({ ...p, [key]: val }))}
+            error={errors.phone}
+            />
           <PhoneInput
             label="Emergency Contact"
             fieldKey="emergency_contact"
+            fieldValue={form.emergency_contact}
             codeValue={emergencyCode}
             onCodeChange={setEmergencyCode}
-          />
+            onChange={(key, val) => setForm(p => ({ ...p, [key]: val }))}
+            error={errors.emergency_contact}
+            />
         </div>
 
         {msg && <p style={{ color: msg.includes('successfully') ? '#2E7D32' : '#D32F2F', fontSize: 13, marginBottom: 8 }}>{msg}</p>}
