@@ -6,14 +6,26 @@ import api from '../api'
 const NAV = [
   { label: 'Prescriptions', path: '/pharmacist' },
   { label: 'Dispense',      path: '/pharmacist/dispense' },
-  { label: 'Billing',       path: '/pharmacist/billing' },
+  { label: 'Stock',         path: '/pharmacist/stock' },
 ]
+
+// Shared UI components
 
 function Card({ title, children }) {
   return (
     <div style={{ background: 'white', borderRadius: 12, padding: 20, marginBottom: 16, border: `1px solid ${COLORS.border}` }}>
       {title && <p style={{ fontWeight: 'bold', color: COLORS.primary, marginBottom: 16, fontSize: 14 }}>{title}</p>}
       {children}
+    </div>
+  )
+}
+
+function Input({ label, value, onChange, type = 'text', placeholder = '' }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <label style={{ display: 'block', fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 }}>{label}</label>
+      <input type={type} value={value} onChange={onChange} placeholder={placeholder}
+        style={{ width: '100%', padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, boxSizing: 'border-box', outline: 'none' }} />
     </div>
   )
 }
@@ -27,27 +39,18 @@ function Btn({ children, onClick, color, small, disabled }) {
   )
 }
 
-// Fetch all prescriptions across all patients
-async function fetchAllPrescriptions() {
-  const patients = await api.get('/patients').then(r => r.data)
-  const results  = []
-  for (const p of patients) {
-    const detail = await api.get(`/patients/${p.patient_id}`).then(r => r.data)
-    for (const presc of detail.prescriptions) {
-      results.push({ patient_id: p.patient_id, patient_name: p.name, prescription: presc })
-    }
-  }
-  return results
-}
 
-// Section: Prescriptions
+// Prescriptions tab
+// Shows all prescription entries across all patients, read only
 function Prescriptions() {
-  const [prescriptions, setPrescriptions] = useState([])
-  const [loading, setLoading]             = useState(true)
+  const [dispenses, setDispenses] = useState([])
+  const [loading, setLoading]     = useState(true)
 
   useEffect(() => {
-    fetchAllPrescriptions().then(data => { setPrescriptions(data); setLoading(false) })
+    api.get('/dispenses').then(r => { setDispenses(r.data); setLoading(false) })
   }, [])
+
+  const all = dispenses
 
   return (
     <div>
@@ -57,23 +60,26 @@ function Prescriptions() {
       <Card>
         {loading
           ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
-          : prescriptions.length === 0
+          : all.length === 0
             ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No prescriptions recorded yet.</p>
             : (
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ backgroundColor: '#D6E8FA' }}>
-                    {['Patient ID', 'Patient Name', 'Prescription Details'].map(h => (
+                    {['ID', 'Patient', 'Prescription Details', 'Status'].map(h => (
                       <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {prescriptions.map((p, i) => (
-                    <tr key={i} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
-                      <td style={{ padding: '8px 12px' }}>{p.patient_id}</td>
-                      <td style={{ padding: '8px 12px', fontWeight: '600' }}>{p.patient_name}</td>
-                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{p.prescription}</td>
+                  {all.map(d => (
+                    <tr key={d.dispense_id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
+                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.dispense_id}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: '600' }}>{d.patient_name}</td>
+                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.prescription}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: 'bold', color: d.status === 'dispensed' ? '#2E7D32' : '#F57C00' }}>
+                        {d.status === 'dispensed' ? 'Dispensed' : 'Pending'}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -84,48 +90,60 @@ function Prescriptions() {
   )
 }
 
-// Section: Dispense
+
+// Dispense tab
+// Pharmacist marks pending prescriptions as dispensed, saved to DB
 function Dispense() {
-  const [prescriptions, setPrescriptions] = useState([])
-  const [dispensed, setDispensed]         = useState([])
-  const [loading, setLoading]             = useState(true)
+  const [dispenses, setDispenses] = useState([])
+  const [loading, setLoading]     = useState(true)
+  const [msg, setMsg]             = useState('')
 
-  useEffect(() => {
-    fetchAllPrescriptions().then(data => { setPrescriptions(data); setLoading(false) })
-  }, [])
+  const fetchDispenses = () => api.get('/dispenses').then(r => { setDispenses(r.data); setLoading(false) })
+  useEffect(() => { fetchDispenses() }, [])
 
-  function dispense(index) {
-    const item = prescriptions[index]
-    setDispensed(prev => [...prev, item])
-    setPrescriptions(prev => prev.filter((_, i) => i !== index))
+  async function dispense(id) {
+    try {
+      await api.patch(`/dispenses/${id}/dispense`)
+      setMsg('Marked as dispensed.')
+      // Update local state directly so the table reacts instantly
+      setDispenses(prev => prev.map(d => d.dispense_id === id ? { ...d, status: 'dispensed' } : d))
+    } catch (e) {
+      setMsg(e.response?.data?.detail || 'Error dispensing.')
+    }
   }
+
+  const pending   = dispenses.filter(d => d.status === 'pending')
+  const dispensed = dispenses.filter(d => d.status === 'dispensed')
 
   return (
     <div>
       <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Dispense</h2>
       <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Mark prescriptions as dispensed</p>
 
+      {msg && <p style={{ color: '#2E7D32', fontSize: 13, marginBottom: 12 }}>{msg}</p>}
+
       <Card title="Pending Prescriptions">
         {loading
           ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
-          : prescriptions.length === 0
+          : pending.length === 0
             ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No pending prescriptions.</p>
             : (
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ backgroundColor: '#D6E8FA' }}>
-                    {['Patient', 'Prescription', 'Action'].map(h => (
+                    {['ID', 'Patient', 'Prescription', 'Action'].map(h => (
                       <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {prescriptions.map((p, i) => (
-                    <tr key={i} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
-                      <td style={{ padding: '8px 12px', fontWeight: '600' }}>{p.patient_name}</td>
-                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{p.prescription}</td>
+                  {pending.map(d => (
+                    <tr key={d.dispense_id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
+                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.dispense_id}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: '600' }}>{d.patient_name}</td>
+                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.prescription}</td>
                       <td style={{ padding: '8px 12px' }}>
-                        <Btn small color="#2E7D32" onClick={() => dispense(i)}>Dispense</Btn>
+                        <Btn small color="#2E7D32" onClick={() => dispense(d.dispense_id)}>Dispense</Btn>
                       </td>
                     </tr>
                   ))}
@@ -136,84 +154,170 @@ function Dispense() {
 
       {dispensed.length > 0 && (
         <Card title="Dispensed">
-          {dispensed.map((p, i) => (
-            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
-              <span style={{ fontWeight: '600' }}>{p.patient_name}</span>
-              <span style={{ color: COLORS.subtext }}>{p.prescription}</span>
-              <span style={{ color: '#2E7D32', fontWeight: 'bold' }}>Dispensed</span>
-            </div>
-          ))}
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr style={{ backgroundColor: '#D6E8FA' }}>
+                {['ID', 'Patient', 'Prescription', 'Dispensed By'].map(h => (
+                  <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {dispensed.map(d => (
+                <tr key={d.dispense_id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
+                  <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.dispense_id}</td>
+                  <td style={{ padding: '8px 12px', fontWeight: '600' }}>{d.patient_name}</td>
+                  <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.prescription}</td>
+                  <td style={{ padding: '8px 12px', color: '#2E7D32', fontWeight: 'bold' }}>{d.dispensed_by}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </Card>
       )}
     </div>
   )
 }
 
-// Section: Billing
-function Billing() {
-  const [patients, setPatients]       = useState([])
-  const [pid, setPid]                 = useState('')
-  const [prescriptions, setPrescriptions] = useState([])
 
-  useEffect(() => {
-    api.get('/patients').then(r => {
-      setPatients(r.data)
-      if (r.data.length) loadPrescriptions(r.data[0].patient_id)
-    })
-  }, [])
+// Stock tab
+// Add new medicines and update stock quantities
+function Stock() {
+  const [medicines, setMedicines] = useState([])
+  const [loading, setLoading]     = useState(true)
+  const [msg, setMsg]             = useState('')
+  const [error, setError]         = useState('')
 
-  function loadPrescriptions(id) {
-    setPid(id)
-    api.get(`/patients/${id}`).then(r => setPrescriptions(r.data.prescriptions))
+  // Add medicine form
+  const [form, setForm] = useState({ medicine_id: '', name: '', category: '', stock_qty: '', unit: 'tablets', reorder_level: '10' })
+
+  // Stock update — tracks which medicine is being updated and by how much
+  const [updateId, setUpdateId]   = useState('')
+  const [updateQty, setUpdateQty] = useState('')
+
+  const fetchMedicines = () => api.get('/medicines').then(r => { setMedicines(r.data); setLoading(false) })
+  useEffect(() => { fetchMedicines() }, [])
+
+  const f = key => ({ value: form[key], onChange: e => setForm(p => ({ ...p, [key]: e.target.value })) })
+
+  async function addMedicine() {
+    if (!form.medicine_id || !form.name || !form.stock_qty) {
+      setError('Medicine ID, name and stock quantity are required.')
+      return
+    }
+    try {
+      await api.post('/medicines', {
+        ...form,
+        stock_qty:     parseInt(form.stock_qty),
+        reorder_level: parseInt(form.reorder_level),
+      })
+      setMsg(`${form.name} added to inventory.`)
+      setError('')
+      setForm({ medicine_id: '', name: '', category: '', stock_qty: '', unit: 'tablets', reorder_level: '10' })
+      fetchMedicines()
+    } catch (e) {
+      setError(e.response?.data?.detail || 'Error adding medicine.')
+      setMsg('')
+    }
+  }
+
+  async function updateStock(id, qty) {
+    if (!qty || isNaN(parseInt(qty))) { setError('Enter a valid quantity.'); return }
+    try {
+      await api.patch(`/medicines/${id}/stock`, { quantity: parseInt(qty) })
+      setMsg('Stock updated.')
+      setError('')
+      setUpdateId('')
+      setUpdateQty('')
+      fetchMedicines()
+    } catch (e) {
+      setError(e.response?.data?.detail || 'Error updating stock.')
+      setMsg('')
+    }
   }
 
   return (
     <div>
-      <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Billing</h2>
-      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>View prescription billing summary per patient</p>
+      <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Medicine Stock</h2>
+      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Manage medicine inventory and stock levels</p>
 
-      <Card>
-        <div style={{ marginBottom: 16 }}>
-          <label style={{ display: 'block', fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 }}>Select Patient</label>
-          <select value={pid} onChange={e => loadPrescriptions(e.target.value)}
-            style={{ padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}>
-            {patients.map(p => <option key={p.patient_id} value={p.patient_id}>{p.patient_id} - {p.name}</option>)}
-          </select>
+      <Card title="Add New Medicine">
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+          <Input label="Medicine ID"    {...f('medicine_id')} placeholder="e.g. MED001" />
+          <Input label="Name"           {...f('name')}        placeholder="e.g. Paracetamol" />
+          <Input label="Category"       {...f('category')}    placeholder="e.g. Painkiller" />
+          <Input label="Stock Quantity" {...f('stock_qty')}   type="number" placeholder="e.g. 100" />
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 }}>Unit</label>
+            <select value={form.unit} onChange={e => setForm(p => ({ ...p, unit: e.target.value }))}
+              style={{ width: '100%', padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', color: COLORS.text, fontSize: 13, outline: 'none' }}>
+              {['tablets', 'capsules', 'ml', 'mg', 'vials', 'patches', 'sachets'].map(u => (
+                <option key={u} value={u}>{u}</option>
+              ))}
+            </select>
+          </div>
+          <Input label="Reorder Level" {...f('reorder_level')} type="number" placeholder="e.g. 10" />
         </div>
 
-        {prescriptions.length === 0
-          ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No prescriptions for this patient.</p>
-          : (
-            <>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginBottom: 16 }}>
+        {msg   && <p style={{ color: '#2E7D32', fontSize: 13, marginBottom: 8 }}>{msg}</p>}
+        {error && <p style={{ color: '#D32F2F', fontSize: 13, marginBottom: 8 }}>{error}</p>}
+        <Btn onClick={addMedicine}>Add Medicine</Btn>
+      </Card>
+
+      <Card title="Inventory">
+        {loading
+          ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
+          : medicines.length === 0
+            ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No medicines in inventory yet.</p>
+            : (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ backgroundColor: '#D6E8FA' }}>
-                    {['#', 'Prescription Details'].map(h => (
+                    {['ID', 'Name', 'Category', 'Stock', 'Unit', 'Reorder At', 'Status', 'Update Stock'].map(h => (
                       <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {prescriptions.map((p, i) => (
-                    <tr key={i} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
-                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{i + 1}</td>
-                      <td style={{ padding: '8px 12px' }}>{p}</td>
+                  {medicines.map(m => (
+                    <tr key={m.medicine_id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
+                      <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{m.medicine_id}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: '600' }}>{m.name}</td>
+                      <td style={{ padding: '8px 12px' }}>{m.category || '—'}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: 'bold', color: m.low_stock ? '#D32F2F' : COLORS.text }}>{m.stock_qty}</td>
+                      <td style={{ padding: '8px 12px' }}>{m.unit}</td>
+                      <td style={{ padding: '8px 12px' }}>{m.reorder_level}</td>
+                      <td style={{ padding: '8px 12px', fontWeight: 'bold', color: m.low_stock ? '#D32F2F' : '#2E7D32' }}>
+                        {m.low_stock ? 'Low Stock' : 'OK'}
+                      </td>
+                      <td style={{ padding: '8px 12px' }}>
+                        {/* Inline update — positive to add, negative to deduct */}
+                        {updateId === m.medicine_id ? (
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <input
+                              type="number"
+                              value={updateQty}
+                              onChange={e => setUpdateQty(e.target.value)}
+                              placeholder="+/- qty"
+                              style={{ width: 70, padding: '4px 8px', borderRadius: 6, border: `1px solid ${COLORS.border}`, backgroundColor: '#F0F6FF', fontSize: 12, outline: 'none' }}
+                            />
+                            <Btn small color="#2E7D32" onClick={() => updateStock(m.medicine_id, updateQty)}>OK</Btn>
+                            <Btn small color="#D32F2F" onClick={() => { setUpdateId(''); setUpdateQty('') }}>✕</Btn>
+                          </div>
+                        ) : (
+                          <Btn small onClick={() => { setUpdateId(m.medicine_id); setUpdateQty('') }}>Update</Btn>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-
-              <div style={{ backgroundColor: '#EAF2FB', borderRadius: 8, padding: 16 }}>
-                <p style={{ fontSize: 13, color: COLORS.text, margin: 0 }}>
-                  Total prescriptions: <strong>{prescriptions.length}</strong>
-                </p>
-              </div>
-            </>
-          )}
+            )}
       </Card>
     </div>
   )
 }
+
 
 // Main component
 export default function PharmacistDashboard() {
@@ -221,9 +325,9 @@ export default function PharmacistDashboard() {
   const employeeId = localStorage.getItem('hms_eid') || ''
 
   const section = {
-    '/pharmacist':          <Prescriptions />,
+    '/pharmacist':        <Prescriptions />,
     '/pharmacist/dispense': <Dispense />,
-    '/pharmacist/billing':  <Billing />,
+    '/pharmacist/stock':    <Stock />,
   }[location.pathname] || <Prescriptions />
 
   return (
