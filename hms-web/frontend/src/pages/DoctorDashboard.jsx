@@ -4,11 +4,12 @@ import Layout, { COLORS } from '../components/Layout'
 import api from '../api'
 
 const NAV = [
-  { label: 'My Patients',     path: '/doctor' },
-  { label: 'Medical Records', path: '/doctor/records' },
-  { label: 'Diagnose',        path: '/doctor/diagnose' },
-  { label: 'Prescriptions',   path: '/doctor/prescriptions' },
-  { label: 'Appointments',    path: '/doctor/appointments' },
+  { label: 'My Patients',         path: '/doctor' },
+  { label: 'Medical Records',     path: '/doctor/records' },
+  { label: 'Diagnose',            path: '/doctor/diagnose' },
+  { label: 'Prescriptions',       path: '/doctor/prescriptions' },
+  { label: 'Appointments',        path: '/doctor/appointments' },
+  { label: 'Discharge Summaries', path: '/doctor/discharge' },
 ]
 
 // Shared UI components
@@ -549,6 +550,123 @@ function Appointments() {
 }
 
 
+// Discharge Summaries tab
+function DischargeSummaries() {
+  const [summaries, setSummaries] = useState([])
+  const [loading, setLoading]     = useState(true)
+  const [selected, setSelected]   = useState(null)
+
+  useEffect(() => {
+    api.get('/discharge-summaries').then(r => { setSummaries(r.data); setLoading(false) })
+  }, [])
+
+  const inputStyle = { width: '100%', padding: '8px 10px', border: `1px solid ${COLORS.border}`, borderRadius: 8, fontSize: 13, boxSizing: 'border-box', background: '#F9FAFB', color: COLORS.text }
+
+  return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Discharge Summaries</h2>
+      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 16 }}>Auto-generated when appointments are marked Completed</p>
+
+      {selected ? (
+        <div>
+          <button onClick={() => setSelected(null)}
+            style={{ marginBottom: 16, background: 'none', border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: '6px 14px', fontSize: 13, cursor: 'pointer', color: COLORS.text }}>
+            ← Back to list
+          </button>
+          <Card title={`Discharge Summary — ${selected.summary_id}`}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 16 }}>
+              {[
+                ['Patient',        selected.patient_name],
+                ['Patient ID',     selected.patient_id],
+                ['Appointment',    selected.appt_id],
+                ['Doctor',         selected.doctor_id],
+                ['Discharge Date', new Date(selected.discharge_date).toLocaleString()],
+              ].map(([label, val]) => (
+                <div key={label}>
+                  <p style={{ fontSize: 11, color: COLORS.subtext, margin: '0 0 2px' }}>{label}</p>
+                  <p style={{ fontSize: 13, fontWeight: 600, color: COLORS.text, margin: 0 }}>{val}</p>
+                </div>
+              ))}
+            </div>
+
+            {selected.diagnoses.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <p style={{ fontWeight: 'bold', fontSize: 13, color: COLORS.primary, marginBottom: 8 }}>Diagnoses</p>
+                {selected.diagnoses.map((d, i) => (
+                  <div key={i} style={{ background: '#F0F4FF', borderRadius: 8, padding: '8px 12px', marginBottom: 6, fontSize: 13 }}>
+                    <strong>{d.condition}</strong>{d.notes ? ` — ${d.notes}` : ''} <span style={{ color: COLORS.subtext, fontSize: 11 }}>({d.date})</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {selected.prescriptions.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <p style={{ fontWeight: 'bold', fontSize: 13, color: COLORS.primary, marginBottom: 8 }}>Prescriptions</p>
+                {selected.prescriptions.map((r, i) => (
+                  <div key={i} style={{ background: '#F0FFF4', borderRadius: 8, padding: '8px 12px', marginBottom: 6, fontSize: 13 }}>
+                    <strong>{r.medication}</strong> — {r.dosage} {r.frequency} for {r.duration}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {selected.test_results.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <p style={{ fontWeight: 'bold', fontSize: 13, color: COLORS.primary, marginBottom: 8 }}>Test Results</p>
+                {selected.test_results.map((t, i) => (
+                  <div key={i} style={{ background: '#FFF8F0', borderRadius: 8, padding: '8px 12px', marginBottom: 6, fontSize: 13 }}>
+                    <strong>{t.test}</strong> — <span style={{ color: t.result === 'Normal' ? '#2E7D32' : '#D32F2F' }}>{t.result}</span>{t.notes ? ` (${t.notes})` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ background: '#F9FAFB', borderRadius: 8, padding: '10px 12px', fontSize: 13, color: COLORS.subtext }}>
+              {selected.notes}
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <Card title={`${summaries.length} Discharge Summaries`}>
+          {loading
+            ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
+            : summaries.length === 0
+              ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No discharge summaries yet. Mark an appointment as Completed to generate one.</p>
+              : (
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                  <thead>
+                    <tr style={{ backgroundColor: '#D6E8FA' }}>
+                      {['Summary ID', 'Patient', 'Appointment', 'Discharge Date', 'Action'].map(h => (
+                        <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summaries.map(s => (
+                      <tr key={s.summary_id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
+                        <td style={{ padding: '8px 12px' }}>{s.summary_id}</td>
+                        <td style={{ padding: '8px 12px', fontWeight: 600 }}>{s.patient_name}</td>
+                        <td style={{ padding: '8px 12px' }}>{s.appt_id}</td>
+                        <td style={{ padding: '8px 12px' }}>{new Date(s.discharge_date).toLocaleDateString()}</td>
+                        <td style={{ padding: '8px 12px' }}>
+                          <button onClick={() => setSelected(s)}
+                            style={{ background: COLORS.primary, color: 'white', border: 'none', borderRadius: 6, padding: '4px 12px', fontSize: 12, cursor: 'pointer' }}>
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+        </Card>
+      )}
+    </div>
+  )
+}
+
+
 // Main component
 export default function DoctorDashboard() {
   const location   = useLocation()
@@ -560,6 +678,7 @@ export default function DoctorDashboard() {
     '/doctor/diagnose':      <Diagnose />,
     '/doctor/prescriptions': <Prescriptions />,
     '/doctor/appointments':  <Appointments />,
+    '/doctor/discharge':     <DischargeSummaries />,
   }[location.pathname] || <Patients />
 
   return (

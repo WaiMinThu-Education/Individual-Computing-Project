@@ -89,6 +89,62 @@ class DBMedicine(Base):
     reorder_level = Column(Integer, default=10)
     last_updated  = Column(DateTime, default=datetime.utcnow)
 
+class DBStaff(Base):
+    __tablename__ = "staff"
+    employee_id = Column(String, primary_key=True)
+    role        = Column(String)
+    hashed_pw   = Column(String)
+    is_active   = Column(Boolean, default=True)
+
+class DBBill(Base):
+    __tablename__ = "bills"
+    bill_id      = Column(String, primary_key=True)
+    patient_id   = Column(String)
+    patient_name = Column(String)
+    appt_id      = Column(String, default="")
+    consultation = Column(Float, default=0.0)
+    medication   = Column(Float, default=0.0)
+    tests        = Column(Float, default=0.0)
+    other        = Column(Float, default=0.0)
+    total        = Column(Float, default=0.0)
+    status       = Column(String, default="unpaid")
+    created_by   = Column(String, default="")
+    timestamp    = Column(DateTime, default=datetime.utcnow)
+    paid_at      = Column(DateTime, nullable=True)
+
+class DBDischargeSummary(Base):
+    __tablename__ = "discharge_summaries"
+    summary_id    = Column(String, primary_key=True)
+    patient_id    = Column(String)
+    patient_name  = Column(String)
+    appt_id       = Column(String, default="")
+    doctor_id     = Column(String, default="")
+    diagnoses     = Column(Text, default="[]")
+    prescriptions = Column(Text, default="[]")
+    test_results  = Column(Text, default="[]")
+    notes         = Column(Text, default="")
+    discharge_date = Column(DateTime, default=datetime.utcnow)
+
+class DBAuditLog(Base):
+    __tablename__ = "audit_log"
+    log_id      = Column(Integer, primary_key=True, autoincrement=True)
+    employee_id = Column(String)
+    action      = Column(String)
+    target      = Column(String, default="")
+    detail      = Column(Text, default="")
+    timestamp   = Column(DateTime, default=datetime.utcnow)
+
+class DBNotificationLog(Base):
+    __tablename__ = "notification_log"
+    notif_id    = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id  = Column(String)
+    patient_name = Column(String)
+    notif_type  = Column(String)   # appointment_booked, appointment_completed, alert_triggered
+    message     = Column(Text)
+    channel     = Column(String, default="email")  # email / sms
+    status      = Column(String, default="sent")   # simulated
+    timestamp   = Column(DateTime, default=datetime.utcnow)
+
 # Create all tables
 Base.metadata.create_all(bind=engine)
 
@@ -122,18 +178,30 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer      = HTTPBearer()
 SCORER      = RiskScorer("RS001")
 
-ACCOUNTS = {}
+DEFAULT_STAFF = [
+    ("E001", "nurse123",  "Nurse"),
+    ("E002", "doctor123", "Doctor"),
+    ("E003", "recep123",  "Receptionist"),
+    ("E004", "pharma123", "Pharmacist"),
+    ("E005", "mgmt123",   "Management"),
+]
 
-def seed():
-    for eid, pwd, role in [
-        ("E001", "nurse123",  "Nurse"),
-        ("E002", "doctor123", "Doctor"),
-        ("E003", "recep123",  "Receptionist"),
-        ("E004", "pharma123", "Pharmacist"),
-        ("E005", "mgmt123",   "Management"),
-    ]:
-        ACCOUNTS[eid] = Account(f"ACC-{eid}", eid, pwd, role)
-seed()
+def seed_staff():
+    db = SessionLocal()
+    try:
+        if db.query(DBStaff).count() == 0:
+            for eid, pwd, role in DEFAULT_STAFF:
+                db.add(DBStaff(
+                    employee_id=eid,
+                    role=role,
+                    hashed_pw=pwd_context.hash(pwd),
+                    is_active=True,
+                ))
+            db.commit()
+    finally:
+        db.close()
+
+seed_staff()
 
 def create_token(data):
     payload = data.copy()
@@ -154,13 +222,13 @@ class LoginRequest(BaseModel):
     password: str
 
 @app.post("/auth/login")
-def login(body: LoginRequest):
-    acc = ACCOUNTS.get(body.employee_id)
+def login(body: LoginRequest, db: Session = Depends(get_db)):
+    acc = db.query(DBStaff).filter(DBStaff.employee_id == body.employee_id).first()
     if not acc:
         raise HTTPException(status_code=401, detail="Employee ID not found")
     if not acc.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated")
-    if not acc.verify_password(body.password):
+    if not pwd_context.verify(body.password, acc.hashed_pw):
         raise HTTPException(status_code=401, detail="Incorrect password")
     token = create_token({"sub": acc.employee_id, "role": acc.role})
     return {"access_token": token, "role": acc.role, "employee_id": acc.employee_id}
@@ -170,29 +238,29 @@ def login(body: LoginRequest):
 # Management can view all accounts and toggle active/inactive
 
 @app.get("/staff")
-def list_staff(user=Depends(current_user)):
+def list_staff(db: Session = Depends(get_db), user=Depends(current_user)):
     return [{
-        "employee_id": eid,
-        "role":        acc.role,
-        "active":      acc.is_active,
-    } for eid, acc in ACCOUNTS.items()]
+        "employee_id": s.employee_id,
+        "role":        s.role,
+        "active":      s.is_active,
+    } for s in db.query(DBStaff).all()]
 
 @app.patch("/staff/{eid}/toggle")
-def toggle_staff(eid: str, user=Depends(current_user)):
-    # Prevent management from deactivating their own account
+def toggle_staff(eid: str, db: Session = Depends(get_db), user=Depends(current_user)):
     if eid == user["sub"]:
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
-    acc = ACCOUNTS.get(eid)
+    acc = db.query(DBStaff).filter(DBStaff.employee_id == eid).first()
     if not acc:
         raise HTTPException(status_code=404, detail="Employee not found")
     acc.is_active = not acc.is_active
+    db.commit()
     return {"employee_id": eid, "active": acc.is_active}
 
 
 # Patient endpoints
 
 class PatientIn(BaseModel):
-    patient_id:        str
+    patient_id:        Optional[str] = None
     name:              str
     phone:             Optional[str] = ""
     email:             Optional[str] = ""
@@ -217,16 +285,37 @@ def list_patients(db: Session = Depends(get_db), user=Depends(current_user)):
 
 @app.post("/patients")
 def add_patient(body: PatientIn, db: Session = Depends(get_db), user=Depends(current_user)):
-    if db.query(DBPatient).filter(DBPatient.patient_id == body.patient_id).first():
-        raise HTTPException(status_code=409, detail="Patient ID already exists")
+    if body.patient_id:
+        pid = body.patient_id
+        if db.query(DBPatient).filter(DBPatient.patient_id == pid).first():
+            raise HTTPException(status_code=409, detail="Patient ID already exists")
+    else:
+        count = db.query(DBPatient).count()
+        pid   = f"PAT{count+1:04d}"
+        while db.query(DBPatient).filter(DBPatient.patient_id == pid).first():
+            count += 1
+            pid = f"PAT{count+1:04d}"
     patient = DBPatient(
-        patient_id=body.patient_id, name=body.name, phone=body.phone,
+        patient_id=pid, name=body.name, phone=body.phone,
         email=body.email, emergency_contact=body.emergency_contact,
         id_type=body.id_type, id_number=body.id_number,
     )
     db.add(patient)
+    db.add(DBAuditLog(
+        employee_id=user["sub"],
+        action="patient_registered",
+        target=pid,
+        detail=f"New patient {body.name} registered with ID {pid}",
+    ))
+    db.add(DBNotificationLog(
+        patient_id=pid,
+        patient_name=body.name,
+        notif_type="patient_registered",
+        message=f"Welcome {body.name}. Your patient ID is {pid}. You have been registered at our hospital.",
+        channel="email",
+    ))
     db.commit()
-    return {"message": f"Patient {body.name} registered"}
+    return {"message": f"Patient {body.name} registered", "patient_id": pid}
 
 @app.get("/patients/{pid}")
 def get_patient(pid: str, db: Session = Depends(get_db), user=Depends(current_user)):
@@ -451,6 +540,19 @@ def book_appointment(body: AppointmentIn, db: Session = Depends(get_db), user=De
         doctor_id=body.doctor_id,
     )
     db.add(appt)
+    db.add(DBAuditLog(
+        employee_id=user["sub"],
+        action="appointment_booked",
+        target=appt.appt_id,
+        detail=f"Appointment booked for patient {p.name} on {body.date} at {body.time}",
+    ))
+    db.add(DBNotificationLog(
+        patient_id=body.patient_id,
+        patient_name=p.name,
+        notif_type="appointment_booked",
+        message=f"Dear {p.name}, your appointment has been confirmed for {body.date} at {body.time}. Reason: {body.reason or 'General consultation'}.",
+        channel="email",
+    ))
     db.commit()
     return {"message": "Appointment booked", "appt_id": appt.appt_id}
 
@@ -460,6 +562,47 @@ def update_appointment(appt_id: str, status: str, db: Session = Depends(get_db),
     if not a:
         raise HTTPException(status_code=404, detail="Appointment not found")
     a.status = status
+    db.commit()
+
+    # Audit log
+    db.add(DBAuditLog(
+        employee_id=user["sub"],
+        action="appointment_status_update",
+        target=appt_id,
+        detail=f"Status changed to {status} for patient {a.patient_name}",
+    ))
+
+    # On completion — generate discharge summary + notification
+    if status == "Completed":
+        p = db.query(DBPatient).filter(DBPatient.patient_id == a.patient_id).first()
+        # Gather latest records
+        diags  = db.query(DBDiagnosis).filter(DBDiagnosis.patient_id == a.patient_id).order_by(DBDiagnosis.timestamp.desc()).limit(5).all()
+        rxs    = db.query(DBPrescription).filter(DBPrescription.patient_id == a.patient_id).order_by(DBPrescription.timestamp.desc()).limit(5).all()
+        tests  = db.query(DBTestResult).filter(DBTestResult.patient_id == a.patient_id).order_by(DBTestResult.timestamp.desc()).limit(5).all()
+
+        count  = db.query(DBDischargeSummary).count()
+        summary = DBDischargeSummary(
+            summary_id=f"DS{count+1:04d}",
+            patient_id=a.patient_id,
+            patient_name=a.patient_name,
+            appt_id=appt_id,
+            doctor_id=user["sub"],
+            diagnoses=json.dumps([{"condition": d.condition, "notes": d.notes, "date": d.timestamp.strftime("%Y-%m-%d")} for d in diags]),
+            prescriptions=json.dumps([{"medication": r.medication, "dosage": r.dosage, "frequency": r.frequency, "duration": r.duration} for r in rxs]),
+            test_results=json.dumps([{"test": t.test_name, "result": t.result, "notes": t.notes} for t in tests]),
+            notes=f"Discharged by {user['sub']} on {datetime.utcnow().strftime('%Y-%m-%d')}.",
+        )
+        db.add(summary)
+
+        # Simulated notification
+        db.add(DBNotificationLog(
+            patient_id=a.patient_id,
+            patient_name=a.patient_name,
+            notif_type="appointment_completed",
+            message=f"Dear {a.patient_name}, your appointment {appt_id} has been completed. A discharge summary has been prepared. Please collect any prescriptions from the pharmacy.",
+            channel="email",
+        ))
+
     db.commit()
     return {"message": "Updated"}
 
@@ -546,6 +689,163 @@ def update_stock(medicine_id: str, body: StockUpdateIn, db: Session = Depends(ge
     m.last_updated = datetime.utcnow()
     db.commit()
     return {"message": "Stock updated", "new_qty": new_qty}
+
+
+# Billing endpoints
+
+class BillIn(BaseModel):
+    patient_id:   str
+    appt_id:      Optional[str] = ""
+    consultation: Optional[float] = 0.0
+    medication:   Optional[float] = 0.0
+    tests:        Optional[float] = 0.0
+    other:        Optional[float] = 0.0
+
+@app.get("/bills")
+def list_bills(db: Session = Depends(get_db), user=Depends(current_user)):
+    return [{
+        "bill_id":      b.bill_id,
+        "patient_id":   b.patient_id,
+        "patient_name": b.patient_name,
+        "appt_id":      b.appt_id,
+        "consultation": b.consultation,
+        "medication":   b.medication,
+        "tests":        b.tests,
+        "other":        b.other,
+        "total":        b.total,
+        "status":       b.status,
+        "created_by":   b.created_by,
+        "timestamp":    b.timestamp.isoformat(),
+        "paid_at":      b.paid_at.isoformat() if b.paid_at else None,
+    } for b in db.query(DBBill).order_by(DBBill.timestamp.desc()).all()]
+
+@app.get("/bills/{patient_id}/patient")
+def get_patient_bills(patient_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    bills = db.query(DBBill).filter(DBBill.patient_id == patient_id).order_by(DBBill.timestamp.desc()).all()
+    return [{
+        "bill_id":      b.bill_id,
+        "patient_id":   b.patient_id,
+        "patient_name": b.patient_name,
+        "appt_id":      b.appt_id,
+        "consultation": b.consultation,
+        "medication":   b.medication,
+        "tests":        b.tests,
+        "other":        b.other,
+        "total":        b.total,
+        "status":       b.status,
+        "created_by":   b.created_by,
+        "timestamp":    b.timestamp.isoformat(),
+        "paid_at":      b.paid_at.isoformat() if b.paid_at else None,
+    } for b in bills]
+
+@app.post("/bills")
+def create_bill(body: BillIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    p = db.query(DBPatient).filter(DBPatient.patient_id == body.patient_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    total = round(body.consultation + body.medication + body.tests + body.other, 2)
+    count = db.query(DBBill).count()
+    bill  = DBBill(
+        bill_id=f"BILL{count+1:04d}",
+        patient_id=body.patient_id,
+        patient_name=p.name,
+        appt_id=body.appt_id,
+        consultation=body.consultation,
+        medication=body.medication,
+        tests=body.tests,
+        other=body.other,
+        total=total,
+        status="unpaid",
+        created_by=user["sub"],
+    )
+    db.add(bill)
+    db.commit()
+    return {"message": "Bill created", "bill_id": bill.bill_id, "total": total}
+
+@app.patch("/bills/{bill_id}/pay")
+def mark_bill_paid(bill_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    b = db.query(DBBill).filter(DBBill.bill_id == bill_id).first()
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if b.status == "paid":
+        raise HTTPException(status_code=400, detail="Bill already paid")
+    b.status  = "paid"
+    b.paid_at = datetime.utcnow()
+    db.add(DBAuditLog(
+        employee_id=user["sub"],
+        action="bill_paid",
+        target=bill_id,
+        detail=f"Bill {bill_id} marked as paid for patient {b.patient_name}. Total: ${b.total}",
+    ))
+    db.commit()
+    return {"message": "Payment recorded", "bill_id": bill_id, "paid_at": b.paid_at.isoformat()}
+
+
+# Discharge summary endpoints
+
+@app.get("/discharge-summaries")
+def list_discharge_summaries(db: Session = Depends(get_db), user=Depends(current_user)):
+    summaries = db.query(DBDischargeSummary).order_by(DBDischargeSummary.discharge_date.desc()).all()
+    return [{
+        "summary_id":    s.summary_id,
+        "patient_id":    s.patient_id,
+        "patient_name":  s.patient_name,
+        "appt_id":       s.appt_id,
+        "doctor_id":     s.doctor_id,
+        "diagnoses":     json.loads(s.diagnoses),
+        "prescriptions": json.loads(s.prescriptions),
+        "test_results":  json.loads(s.test_results),
+        "notes":         s.notes,
+        "discharge_date": s.discharge_date.isoformat(),
+    } for s in summaries]
+
+@app.get("/discharge-summaries/{patient_id}/patient")
+def get_patient_discharge_summaries(patient_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    summaries = db.query(DBDischargeSummary).filter(DBDischargeSummary.patient_id == patient_id).order_by(DBDischargeSummary.discharge_date.desc()).all()
+    return [{
+        "summary_id":    s.summary_id,
+        "patient_id":    s.patient_id,
+        "patient_name":  s.patient_name,
+        "appt_id":       s.appt_id,
+        "doctor_id":     s.doctor_id,
+        "diagnoses":     json.loads(s.diagnoses),
+        "prescriptions": json.loads(s.prescriptions),
+        "test_results":  json.loads(s.test_results),
+        "notes":         s.notes,
+        "discharge_date": s.discharge_date.isoformat(),
+    } for s in summaries]
+
+
+# Audit log endpoints
+
+@app.get("/audit-log")
+def get_audit_log(db: Session = Depends(get_db), user=Depends(current_user)):
+    logs = db.query(DBAuditLog).order_by(DBAuditLog.timestamp.desc()).limit(200).all()
+    return [{
+        "log_id":      l.log_id,
+        "employee_id": l.employee_id,
+        "action":      l.action,
+        "target":      l.target,
+        "detail":      l.detail,
+        "timestamp":   l.timestamp.isoformat(),
+    } for l in logs]
+
+
+# Notification log endpoints
+
+@app.get("/notifications")
+def get_notifications(db: Session = Depends(get_db), user=Depends(current_user)):
+    notifs = db.query(DBNotificationLog).order_by(DBNotificationLog.timestamp.desc()).limit(200).all()
+    return [{
+        "notif_id":     n.notif_id,
+        "patient_id":   n.patient_id,
+        "patient_name": n.patient_name,
+        "notif_type":   n.notif_type,
+        "message":      n.message,
+        "channel":      n.channel,
+        "status":       n.status,
+        "timestamp":    n.timestamp.isoformat(),
+    } for n in notifs]
 
 
 # Health check
