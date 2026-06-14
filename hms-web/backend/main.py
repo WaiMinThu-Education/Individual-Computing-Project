@@ -848,6 +848,32 @@ def get_notifications(db: Session = Depends(get_db), user=Depends(current_user))
     } for n in notifs]
 
 
+# Password change endpoint
+
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password:     str
+
+@app.post("/auth/change-password")
+def change_password(body: PasswordChangeIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    acc = db.query(DBStaff).filter(DBStaff.employee_id == user["sub"]).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if not pwd_context.verify(body.current_password, acc.hashed_pw):
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+    if len(body.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+    acc.hashed_pw = pwd_context.hash(body.new_password)
+    db.add(DBAuditLog(
+        employee_id=user["sub"],
+        action="password_changed",
+        target=user["sub"],
+        detail=f"Password changed by {user['sub']}",
+    ))
+    db.commit()
+    return {"message": "Password changed successfully"}
+
+
 # Health check
 
 @app.get("/")
