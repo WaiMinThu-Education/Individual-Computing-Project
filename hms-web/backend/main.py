@@ -44,13 +44,14 @@ class DBPatient(Base):
     __tablename__ = "patients"
     patient_id        = Column(String, primary_key=True)
     name              = Column(String)
+    age               = Column(Integer, default=0)
+    gender            = Column(String, default="")
+    blood_type        = Column(String, default="")
     phone             = Column(String, default="")
     email             = Column(String, default="")
     emergency_contact = Column(String, default="")
     id_type           = Column(String, default="")
     id_number         = Column(String, default="")
-    diagnoses         = Column(Text, default="[]")
-    prescriptions     = Column(Text, default="[]")
     visit_history     = Column(Text, default="[]")
 
 class DBVital(Base):
@@ -74,26 +75,61 @@ class DBAlert(Base):
     status       = Column(String, default="active")
     timestamp    = Column(DateTime, default=datetime.utcnow)
 
+class DBDiagnosis(Base):
+    __tablename__ = "diagnoses"
+    diagnosis_id = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id   = Column(String)
+    condition    = Column(String)
+    notes        = Column(Text, default="")
+    doctor_id    = Column(String, default="")
+    timestamp    = Column(DateTime, default=datetime.utcnow)
+
+class DBPrescription(Base):
+    __tablename__ = "prescriptions"
+    prescription_id = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id      = Column(String)
+    medication      = Column(String)
+    dosage          = Column(String, default="")
+    frequency       = Column(String, default="")
+    duration        = Column(String, default="")
+    instructions    = Column(String, default="")
+    doctor_id       = Column(String, default="")
+    timestamp       = Column(DateTime, default=datetime.utcnow)
+
+class DBTestResult(Base):
+    __tablename__ = "test_results"
+    result_id  = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id = Column(String)
+    test_name  = Column(String, default="General")
+    result     = Column(String)
+    notes      = Column(Text, default="")
+    doctor_id  = Column(String, default="")
+    timestamp  = Column(DateTime, default=datetime.utcnow)
+
 class DBAppointment(Base):
     __tablename__ = "appointments"
-    appt_id      = Column(String, primary_key=True)
-    patient_id   = Column(String)
-    patient_name = Column(String)
-    date         = Column(String)
-    time         = Column(String)
-    reason       = Column(String, default="")
-    status       = Column(String, default="Scheduled")
-    doctor_id    = Column(String, default="")
+    appt_id        = Column(String, primary_key=True)
+    patient_id     = Column(String)
+    patient_name   = Column(String)
+    date           = Column(String)
+    time           = Column(String)
+    reason         = Column(String, default="")
+    status         = Column(String, default="Scheduled")
+    doctor_id      = Column(String, default="")
+    admission_type = Column(String, default="Elective")
+    discharge_date = Column(String, default="")
+    room_number    = Column(String, default="")
 
 class DBDispense(Base):
     __tablename__ = "dispenses"
-    dispense_id  = Column(String, primary_key=True)
-    patient_id   = Column(String)
-    patient_name = Column(String)
-    prescription = Column(String)
-    status       = Column(String, default="pending")
-    dispensed_by = Column(String, default="")
-    timestamp    = Column(DateTime, default=datetime.utcnow)
+    dispense_id     = Column(String, primary_key=True)
+    patient_id      = Column(String)
+    patient_name    = Column(String)
+    prescription_id = Column(Integer, default=0)
+    prescription    = Column(String)
+    status          = Column(String, default="pending")
+    dispensed_by    = Column(String, default="")
+    timestamp       = Column(DateTime, default=datetime.utcnow)
 
 class DBMedicine(Base):
     __tablename__ = "medicines"
@@ -1197,3 +1233,109 @@ You are speaking with employee {user['sub']} (Role: {user['role']}).
     )
 
     return {"reply": response.choices[0].message.content}
+
+
+# Dataset seeding endpoint
+# Loads patient records from the Kaggle healthcare dataset into the database
+# Safe to run multiple times — skips existing patient IDs
+
+class SeedRequest(BaseModel):
+    limit: Optional[int] = 100
+
+@app.post("/seed/dataset")
+def seed_dataset(body: SeedRequest, db: Session = Depends(get_db), user=Depends(current_user)):
+    import csv
+
+    dataset_path = os.path.join(os.path.dirname(__file__), "healthcare_dataset.csv")
+    if not os.path.exists(dataset_path):
+        raise HTTPException(status_code=404, detail="healthcare_dataset.csv not found in backend folder")
+
+    inserted = 0
+    skipped  = 0
+
+    with open(dataset_path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for i, row in enumerate(reader):
+            if i >= body.limit:
+                break
+
+            pid = f"KAG{i+1:05d}"
+
+            if db.query(DBPatient).filter(DBPatient.patient_id == pid).first():
+                skipped += 1
+                continue
+
+            name = row["Name"].title()
+
+            patient = DBPatient(
+                patient_id=pid,
+                name=name,
+                age=int(row["Age"]) if row["Age"].isdigit() else 0,
+                gender=row["Gender"],
+                blood_type=row["Blood Type"],
+            )
+            db.add(patient)
+
+            diagnosis = DBDiagnosis(
+                patient_id=pid,
+                condition=row["Medical Condition"],
+                notes=f"Admission type: {row['Admission Type']}",
+                doctor_id="E002",
+            )
+            db.add(diagnosis)
+
+            rx = DBPrescription(
+                patient_id=pid,
+                medication=row["Medication"],
+                doctor_id="E002",
+            )
+            db.add(rx)
+            db.flush()
+
+            dispense_count = db.query(DBDispense).count()
+            dispense = DBDispense(
+                dispense_id=f"DSP{dispense_count+1:05d}",
+                patient_id=pid,
+                patient_name=name,
+                prescription_id=rx.prescription_id,
+                prescription=row["Medication"],
+                status="pending",
+            )
+            db.add(dispense)
+
+            test_result = DBTestResult(
+                patient_id=pid,
+                test_name="General",
+                result=row["Test Results"],
+                doctor_id="E002",
+            )
+            db.add(test_result)
+
+            appt_count = db.query(DBAppointment).count()
+            appt = DBAppointment(
+                appt_id=f"APT{appt_count+1:05d}",
+                patient_id=pid,
+                patient_name=name,
+                date=row["Date of Admission"],
+                time="09:00",
+                reason=row["Medical Condition"],
+                status="Completed",
+                doctor_id="E002",
+                admission_type=row["Admission Type"],
+                discharge_date=row["Discharge Date"],
+                room_number=row["Room Number"],
+            )
+            db.add(appt)
+
+            inserted += 1
+
+        db.commit()
+
+    return {"message": f"Seeding complete. Inserted: {inserted}, Skipped: {skipped}"}
+
+
+# Health check
+
+@app.get("/")
+def root():
+    return {"status": "HMS API running"}
