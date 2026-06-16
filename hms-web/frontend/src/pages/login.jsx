@@ -21,6 +21,7 @@ export default function Login() {
       localStorage.setItem('hms_token', res.data.access_token)
       localStorage.setItem('hms_role',  res.data.role)
       localStorage.setItem('hms_eid',   res.data.employee_id)
+      localStorage.setItem('hms_name',  res.data.name || '')
 
       const role = res.data.role
       if (role === 'Nurse')         navigate('/nurse')
@@ -78,10 +79,28 @@ export default function Login() {
         </form>
 
         <div style={{ marginTop:24, backgroundColor:'#EAF2FB', borderRadius:8, padding:12, fontSize:12, color:'#5F7FA6' }}>
-          <p style={{ fontWeight:'600', marginBottom:4 }}>Test credentials</p>
-          <p>Nurse: E001 / nurse123</p>
-          <p>Doctor: E002 / doctor123</p>
-          <p>Receptionist: E003 / recep123</p>
+          <p style={{ fontWeight:'600', marginBottom:8, color:'#1C2B4A' }}>Testing — click to auto-fill</p>
+          {[
+            { id:'E001', pw:'nurse123',  role:'Nurse',        name:'Sarah Chen' },
+            { id:'E002', pw:'doctor123', role:'Doctor',       name:'Dr. James Wilson' },
+            { id:'E003', pw:'recep123',  role:'Receptionist', name:'Maria Rodriguez' },
+            { id:'E004', pw:'pharma123', role:'Pharmacist',   name:'David Park' },
+            { id:'E005', pw:'mgmt123',   role:'Management',   name:'Linda Thompson' },
+          ].map(c => (
+            <div key={c.id}
+              onClick={() => { setEmployeeId(c.id); setPassword(c.pw) }}
+              style={{
+                display:'flex', justifyContent:'space-between', alignItems:'center',
+                padding:'5px 8px', marginBottom:4, borderRadius:6, cursor:'pointer',
+                backgroundColor:'white', border:'1px solid #C5D8F0',
+              }}
+              onMouseEnter={e => e.currentTarget.style.backgroundColor='#D6E8FA'}
+              onMouseLeave={e => e.currentTarget.style.backgroundColor='white'}
+            >
+              <span style={{ fontWeight:'600', color:'#1C2B4A' }}>{c.name}</span>
+              <span style={{ color:'#5F7FA6' }}>{c.id} / {c.pw} · {c.role}</span>
+            </div>
+          ))}
         </div>
       </div>
 

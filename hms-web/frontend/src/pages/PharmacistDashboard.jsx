@@ -91,21 +91,77 @@ function Prescriptions() {
 }
 
 
+// Stock-check modal shown before dispensing
+function StockModal({ info, onConfirm, onClose }) {
+  const isOut  = info.status === 'out_of_stock' || info.status === 'not_found'
+  const isLow  = info.status === 'low_stock'
+
+  const bg     = isOut ? '#FFF3F3' : '#FFF8E1'
+  const border = isOut ? '#FFCDD2' : '#FFE082'
+  const icon   = isOut ? '🚫' : '⚠️'
+  const title  = isOut ? 'Out of Stock' : 'Low Stock Warning'
+  const color  = isOut ? '#C62828' : '#E65100'
+
+  return (
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.4)', zIndex:3000, display:'flex', alignItems:'center', justifyContent:'center' }}>
+      <div style={{ background:'white', borderRadius:14, padding:28, width:380, boxShadow:'0 8px 32px rgba(0,0,0,0.18)' }}>
+        <div style={{ background:bg, border:`1px solid ${border}`, borderRadius:10, padding:'14px 16px', marginBottom:18 }}>
+          <p style={{ fontWeight:'bold', color, fontSize:15, marginBottom:6 }}>{icon} {title}</p>
+          {isOut
+            ? <p style={{ color, fontSize:13 }}>
+                <strong>{info.medicine || 'This medication'}</strong> is not available in inventory.
+                Please restock before dispensing.
+              </p>
+            : <p style={{ color, fontSize:13 }}>
+                <strong>{info.medicine}</strong> is running low: only <strong>{info.qty} {info.unit || 'units'}</strong> remaining
+                (reorder level: {info.reorder_level}). Consider restocking soon.
+              </p>
+          }
+        </div>
+        <div style={{ display:'flex', gap:8, justifyContent:'flex-end' }}>
+          <button onClick={onClose} style={{ padding:'8px 18px', borderRadius:8, border:`1px solid ${COLORS.border}`, background:'white', fontSize:13, cursor:'pointer', color:COLORS.text }}>
+            Cancel
+          </button>
+          {!isOut && (
+            <button onClick={onConfirm} style={{ padding:'8px 18px', borderRadius:8, border:'none', background:'#2E7D32', color:'white', fontWeight:'bold', fontSize:13, cursor:'pointer' }}>
+              Dispense Anyway
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // Dispense tab
 // Pharmacist marks pending prescriptions as dispensed, saved to DB
 function Dispense() {
   const [dispenses, setDispenses] = useState([])
   const [loading, setLoading]     = useState(true)
   const [msg, setMsg]             = useState('')
+  const [modal, setModal]         = useState(null)  // { info, dispenseId }
 
   const fetchDispenses = () => api.get('/dispenses').then(r => { setDispenses(r.data); setLoading(false) })
   useEffect(() => { fetchDispenses() }, [])
 
-  async function dispense(id) {
+  async function handleDispenseClick(id) {
+    try {
+      const { data } = await api.get(`/dispenses/${id}/stock-check`)
+      if (data.status === 'ok') {
+        await doDispense(id)
+      } else {
+        setModal({ info: data, dispenseId: id })
+      }
+    } catch {
+      await doDispense(id)
+    }
+  }
+
+  async function doDispense(id) {
+    setModal(null)
     try {
       await api.patch(`/dispenses/${id}/dispense`)
       setMsg('Marked as dispensed.')
-      // Update local state directly so the table reacts instantly
       setDispenses(prev => prev.map(d => d.dispense_id === id ? { ...d, status: 'dispensed' } : d))
     } catch (e) {
       setMsg(e.response?.data?.detail || 'Error dispensing.')
@@ -117,6 +173,14 @@ function Dispense() {
 
   return (
     <div>
+      {modal && (
+        <StockModal
+          info={modal.info}
+          onConfirm={() => doDispense(modal.dispenseId)}
+          onClose={() => setModal(null)}
+        />
+      )}
+
       <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Dispense</h2>
       <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Mark prescriptions as dispensed</p>
 
@@ -143,7 +207,7 @@ function Dispense() {
                       <td style={{ padding: '8px 12px', fontWeight: '600' }}>{d.patient_name}</td>
                       <td style={{ padding: '8px 12px', color: COLORS.subtext }}>{d.prescription}</td>
                       <td style={{ padding: '8px 12px' }}>
-                        <Btn small color="#2E7D32" onClick={() => dispense(d.dispense_id)}>Dispense</Btn>
+                        <Btn small color="#2E7D32" onClick={() => handleDispenseClick(d.dispense_id)}>Dispense</Btn>
                       </td>
                     </tr>
                   ))}

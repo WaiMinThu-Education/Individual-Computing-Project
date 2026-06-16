@@ -105,119 +105,92 @@ function DonutChart({ segments, size = 120 }) {
 }
 
 
-// Overview tab — key numbers from across the whole system
+// Overview tab — loads a single /stats call so stat cards appear immediately,
+// then a lightweight skeleton fills in while charts are ready
 function Overview() {
-  const [stats, setStats]     = useState(null)
-  const [appts, setAppts]     = useState([])
-  const [alerts, setAlerts]   = useState([])
-  const [bills, setBills]     = useState([])
-  const [loading, setLoading] = useState(true)
+  const [stats,       setStats]       = useState(null)
+  const [chartsReady, setChartsReady] = useState(false)
 
   useEffect(() => {
-    Promise.all([
-      api.get('/patients'),
-      api.get('/alerts'),
-      api.get('/appointments'),
-      api.get('/dispenses'),
-      api.get('/medicines'),
-      api.get('/staff'),
-      api.get('/bills'),
-    ]).then(([p, a, ap, d, m, s, b]) => {
-      setAppts(ap.data)
-      setAlerts(a.data)
-      setBills(b.data)
-      setStats({
-        totalPatients:     p.data.length,
-        activeAlerts:      a.data.filter(x => x.status === 'active').length,
-        totalAppointments: ap.data.length,
-        scheduledAppts:    ap.data.filter(x => x.status === 'Scheduled').length,
-        completedAppts:    ap.data.filter(x => x.status === 'Completed').length,
-        cancelledAppts:    ap.data.filter(x => x.status === 'Cancelled').length,
-        pendingDispenses:  d.data.filter(x => x.status === 'pending').length,
-        dispensedCount:    d.data.filter(x => x.status === 'dispensed').length,
-        lowStockMedicines: m.data.filter(x => x.low_stock).length,
-        totalMedicines:    m.data.length,
-        activeStaff:       s.data.filter(x => x.active).length,
-        totalStaff:        s.data.length,
-        paidBills:         b.data.filter(x => x.status === 'paid').length,
-        unpaidBills:       b.data.filter(x => x.status === 'unpaid').length,
-        revenue:           b.data.filter(x => x.status === 'paid').reduce((s, x) => s + x.total, 0),
-      })
-      setLoading(false)
+    // One fast call for all numbers — shows stat cards right away
+    api.get('/stats').then(r => {
+      setStats(r.data)
+      setChartsReady(true)
     })
   }, [])
 
-  if (loading) return <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
+  if (!stats) return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Overview</h2>
+      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Pulling the latest numbers…</p>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+        {Array(9).fill(0).map((_, i) => (
+          <div key={i} style={{ background: 'white', borderRadius: 12, padding: 24, border: `1px solid ${COLORS.border}`, height: 90,
+            background: 'linear-gradient(90deg, #f0f6ff 25%, #e0eeff 50%, #f0f6ff 75%)',
+            backgroundSize: '200% 100%', animation: 'shimmer 1.4s infinite' }} />
+        ))}
+      </div>
+      <style>{`@keyframes shimmer { 0%{background-position:200% 0} 100%{background-position:-200% 0} }`}</style>
+    </div>
+  )
 
-  // Appointments by status chart data
   const apptStatusData = [
-    { label: 'Scheduled',  value: stats.scheduledAppts,  color: COLORS.primary },
-    { label: 'Completed',  value: stats.completedAppts,  color: '#2E7D32' },
-    { label: 'Cancelled',  value: stats.cancelledAppts,  color: '#D32F2F' },
-  ]
+    { label: 'Scheduled', value: stats.scheduled_appts, color: COLORS.primary },
+    { label: 'Completed', value: stats.completed_appts, color: '#2E7D32' },
+    { label: 'Cancelled', value: stats.cancelled_appts, color: '#D32F2F' },
+    { label: 'Pending',   value: stats.pending_appts,   color: '#F9A825' },
+  ].filter(d => d.value > 0)
 
-  // Alert risk level breakdown
-  const riskData = ['Critical', 'High', 'Moderate', 'Low'].map(level => ({
+  const riskData = ['Critical','High','Moderate','Low'].map(level => ({
     label: level,
-    value: alerts.filter(a => a.risk_level === level).length,
+    value: stats.risk_breakdown[level] || 0,
     color: { Critical: '#B71C1C', High: '#D32F2F', Moderate: '#F57C00', Low: '#F9A825' }[level],
   })).filter(d => d.value > 0)
 
-  // Appointments by doctor (top 5)
-  const byDoctor = {}
-  appts.forEach(a => { if (a.doctor_id) byDoctor[a.doctor_id] = (byDoctor[a.doctor_id] || 0) + 1 })
-  const doctorData = Object.entries(byDoctor)
-    .sort((a, b) => b[1] - a[1]).slice(0, 5)
-    .map(([label, value]) => ({ label, value }))
-
-  // Billing chart
   const billingData = [
-    { label: 'Paid',   value: stats.paidBills },
-    { label: 'Unpaid', value: stats.unpaidBills },
+    { label: 'Paid',   value: stats.paid_bills },
+    { label: 'Unpaid', value: stats.unpaid_bills },
   ]
 
   return (
     <div>
       <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Overview</h2>
-      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Live system summary</p>
+      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>Live snapshot of the whole system</p>
 
-      {/* Stat cards */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, marginBottom: 16 }}>
-        <StatCard label="Total Patients"      value={stats.totalPatients}     color={COLORS.primary} />
-        <StatCard label="Active Alerts"       value={stats.activeAlerts}      color={stats.activeAlerts > 0 ? '#D32F2F' : '#2E7D32'} sub={stats.activeAlerts > 0 ? 'Requires attention' : 'All clear'} />
-        <StatCard label="Active Staff"        value={`${stats.activeStaff}/${stats.totalStaff}`} color={COLORS.primary} sub="accounts active" />
+        <StatCard label="Patients Registered"  value={stats.patients}      color={COLORS.primary} />
+        <StatCard label="Active Alerts"        value={stats.active_alerts} color={stats.active_alerts > 0 ? '#D32F2F' : '#2E7D32'} sub={stats.active_alerts > 0 ? 'Needs attention' : 'All clear'} />
+        <StatCard label="Staff Accounts"       value={`${stats.active_staff}/${stats.total_staff}`} color={COLORS.primary} sub="currently active" />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, marginBottom: 16 }}>
-        <StatCard label="Scheduled Appts"     value={stats.scheduledAppts}    color="#F9A825" sub="upcoming" />
-        <StatCard label="Completed Visits"    value={stats.completedAppts}    color="#2E7D32" />
-        <StatCard label="Total Appointments"  value={stats.totalAppointments} color={COLORS.primary} />
+        <StatCard label="Upcoming Appointments" value={stats.scheduled_appts} color="#F9A825" sub="scheduled" />
+        <StatCard label="Completed Visits"      value={stats.completed_appts} color="#2E7D32" />
+        <StatCard label="Total Appointments"    value={stats.total_appts}     color={COLORS.primary} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, marginBottom: 24 }}>
-        <StatCard label="Pending Dispenses"   value={stats.pendingDispenses}  color={stats.pendingDispenses > 0 ? '#F57C00' : '#2E7D32'} sub="awaiting pharmacist" />
-        <StatCard label="Dispensed"           value={stats.dispensedCount}    color="#2E7D32" />
-        <StatCard label="Low Stock Medicines" value={stats.lowStockMedicines} color={stats.lowStockMedicines > 0 ? '#D32F2F' : '#2E7D32'} sub={`of ${stats.totalMedicines} medicines`} />
+        <StatCard label="Prescriptions Waiting" value={stats.pending_dispenses} color={stats.pending_dispenses > 0 ? '#F57C00' : '#2E7D32'} sub="waiting for pharmacist" />
+        <StatCard label="Medicines Dispensed"   value={stats.dispensed_count}   color="#2E7D32" />
+        <StatCard label="Low Stock Items"       value={stats.low_stock_count}   color={stats.low_stock_count > 0 ? '#D32F2F' : '#2E7D32'} sub={`out of ${stats.total_medicines} medicines`} />
       </div>
 
-      {/* Charts row 1 */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
-        <Card title="Appointment Status Breakdown">
+        <Card title="Appointments by Status">
           <DonutChart segments={apptStatusData} size={130} />
         </Card>
-        <Card title="Alert Risk Levels">
+        <Card title="Active Alert Risk Levels">
           {riskData.length === 0
-            ? <p style={{ color: '#2E7D32', fontSize: 13 }}>✓ No active alerts</p>
+            ? <p style={{ color: '#2E7D32', fontSize: 13 }}>All clear — no active alerts right now.</p>
             : <DonutChart segments={riskData} size={130} />}
         </Card>
       </div>
 
-      {/* Charts row 2 */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <Card title="Appointments by Doctor (Top 5)">
-          {doctorData.length === 0
+        <Card title="Top 5 Doctors by Appointments">
+          {stats.top_doctors.length === 0
             ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No appointment data yet.</p>
-            : <BarChart data={doctorData} color={COLORS.primary} />}
+            : <BarChart data={stats.top_doctors} color={COLORS.primary} />}
         </Card>
-        <Card title={`Billing Summary  ·  Revenue: $${stats.revenue.toFixed(2)}`}>
+        <Card title={`Billing · $${stats.revenue.toFixed(2)} collected`}>
           <BarChart data={billingData} color="#2E7D32" height={100} />
         </Card>
       </div>
@@ -407,14 +380,15 @@ function StaffAccounts() {
 }
 
 
-// Inventory tab — read only view of medicine stock for management
-// Pharmacist handles adding and updating stock
+// Inventory tab — read-only stock view for management.
+// Stock changes are handled by the Pharmacist.
 function Inventory() {
   const [medicines, setMedicines] = useState([])
   const [loading, setLoading]     = useState(true)
 
   useEffect(() => {
-    api.get('/medicines').then(r => { setMedicines(r.data); setLoading(false) })
+    // Pull from /stats since it already includes the medicine list
+    api.get('/stats').then(r => { setMedicines(r.data.medicines || []); setLoading(false) })
   }, [])
 
   return (
@@ -459,104 +433,71 @@ function Inventory() {
 }
 
 
-// Reports tab — summary stats pulled from real data
+// Reports tab — uses the same /stats endpoint so it loads in one round trip
 function Reports() {
-  const [data, setData]     = useState(null)
+  const [stats, setStats]     = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    Promise.all([
-      api.get('/patients'),
-      api.get('/alerts'),
-      api.get('/appointments'),
-      api.get('/dispenses'),
-      api.get('/medicines'),
-    ]).then(([p, a, ap, d, m]) => {
-      setData({
-        patients:          p.data,
-        alerts:            a.data,
-        appointments:      ap.data,
-        dispenses:         d.data,
-        medicines:         m.data,
-      })
-      setLoading(false)
-    })
+    api.get('/stats').then(r => { setStats(r.data); setLoading(false) })
   }, [])
 
-  if (loading) return <p style={{ color: COLORS.subtext, fontSize: 13 }}>Loading...</p>
+  if (loading) return <p style={{ color: COLORS.subtext, fontSize: 13 }}>Pulling report data…</p>
 
-  const apptByStatus = {
-    Scheduled: data.appointments.filter(a => a.status === 'Scheduled').length,
-    Completed: data.appointments.filter(a => a.status === 'Completed').length,
-    Cancelled: data.appointments.filter(a => a.status === 'Cancelled').length,
-  }
-
-  const alertsByRisk = {
-    Critical: data.alerts.filter(a => a.risk_level === 'Critical').length,
-    High:     data.alerts.filter(a => a.risk_level === 'High').length,
-    Moderate: data.alerts.filter(a => a.risk_level === 'Moderate').length,
-  }
+  const row = (label, value, color) => (
+    <div key={label} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+      <span style={{ color: COLORS.text }}>{label}</span>
+      <span style={{ fontWeight: 'bold', color: color || COLORS.primary }}>{value}</span>
+    </div>
+  )
 
   return (
     <div>
       <h2 style={{ fontSize: 20, fontWeight: 'bold', color: COLORS.text, margin: '0 0 4px' }}>Reports</h2>
-      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>System statistics and summaries</p>
+      <p style={{ color: COLORS.subtext, fontSize: 13, marginBottom: 20 }}>A summary of everything happening across the system</p>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
 
-        <Card title="Patient Summary">
-          {[
-            ['Total Patients',         data.patients.length],
-            ['Patients with Alerts',   data.patients.filter(p => p.has_alert).length],
-            ['Total Diagnoses',        data.patients.reduce((acc, p) => acc + p.diagnoses, 0)],
-            ['Total Prescriptions',    data.patients.reduce((acc, p) => acc + p.prescriptions, 0)],
-          ].map(([label, value]) => (
-            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
-              <span style={{ color: COLORS.text }}>{label}</span>
-              <span style={{ fontWeight: 'bold', color: COLORS.primary }}>{value}</span>
-            </div>
-          ))}
+        <Card title="Patients">
+          {row('Total patients registered',  stats.patients)}
+          {row('Patients with active alerts', stats.patients_with_alerts, stats.patients_with_alerts > 0 ? '#D32F2F' : '#2E7D32')}
         </Card>
 
-        <Card title="Appointment Summary">
-          {Object.entries(apptByStatus).map(([status, count]) => (
-            <div key={status} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
-              <span style={{ color: COLORS.text }}>{status}</span>
-              <span style={{ fontWeight: 'bold', color: status === 'Scheduled' ? COLORS.primary : status === 'Completed' ? '#2E7D32' : '#D32F2F' }}>{count}</span>
-            </div>
-          ))}
+        <Card title="Appointments">
+          {row('Upcoming (Scheduled)', stats.scheduled_appts, '#F9A825')}
+          {row('Visits completed',     stats.completed_appts, '#2E7D32')}
+          {row('Cancelled',            stats.cancelled_appts, stats.cancelled_appts > 0 ? '#D32F2F' : COLORS.text)}
+          {row('Pending confirmation', stats.pending_appts)}
           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontSize: 13 }}>
             <span style={{ color: COLORS.text, fontWeight: '600' }}>Total</span>
-            <span style={{ fontWeight: 'bold', color: COLORS.primary }}>{data.appointments.length}</span>
+            <span style={{ fontWeight: 'bold', color: COLORS.primary }}>{stats.total_appts}</span>
           </div>
         </Card>
 
-        <Card title="Alert Summary">
-          {Object.entries(alertsByRisk).map(([level, count]) => (
-            <div key={level} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
-              <span style={{ color: COLORS.text }}>{level}</span>
-              <span style={{ fontWeight: 'bold', color: count > 0 ? '#D32F2F' : '#2E7D32' }}>{count}</span>
-            </div>
-          ))}
-          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontSize: 13 }}>
-            <span style={{ color: COLORS.text, fontWeight: '600' }}>Active Alerts</span>
-            <span style={{ fontWeight: 'bold', color: COLORS.primary }}>{data.alerts.filter(a => a.status === 'active').length}</span>
-          </div>
+        <Card title="Alerts">
+          {['Critical','High','Moderate','Low'].map(level =>
+            row(level + ' risk', stats.risk_breakdown[level] || 0, (stats.risk_breakdown[level] || 0) > 0 ? '#D32F2F' : COLORS.subtext)
+          )}
+          {row('Total active alerts', stats.active_alerts, stats.active_alerts > 0 ? '#D32F2F' : '#2E7D32')}
         </Card>
 
-        <Card title="Pharmacy Summary">
-          {[
-            ['Total Prescriptions', data.dispenses.length],
-            ['Pending Dispense',    data.dispenses.filter(d => d.status === 'pending').length],
-            ['Dispensed',          data.dispenses.filter(d => d.status === 'dispensed').length],
-            ['Low Stock Medicines', data.medicines.filter(m => m.low_stock).length],
-            ['Total Medicines',    data.medicines.length],
-          ].map(([label, value]) => (
-            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
-              <span style={{ color: COLORS.text }}>{label}</span>
-              <span style={{ fontWeight: 'bold', color: COLORS.primary }}>{value}</span>
-            </div>
-          ))}
+        <Card title="Pharmacy">
+          {row('Prescriptions waiting to be dispensed', stats.pending_dispenses, stats.pending_dispenses > 0 ? '#F57C00' : '#2E7D32')}
+          {row('Prescriptions dispensed',               stats.dispensed_count,   '#2E7D32')}
+          {row('Medicines running low',                 stats.low_stock_count,   stats.low_stock_count > 0 ? '#D32F2F' : '#2E7D32')}
+          {row('Total medicines in inventory',          stats.total_medicines)}
+        </Card>
+
+        <Card title="Billing">
+          {row('Bills paid',           stats.paid_bills,            '#2E7D32')}
+          {row('Bills still unpaid',   stats.unpaid_bills,          stats.unpaid_bills > 0 ? '#D32F2F' : COLORS.text)}
+          {row('Revenue collected',    `$${stats.revenue.toFixed(2)}`,     '#2E7D32')}
+          {row('Outstanding balance',  `$${stats.outstanding.toFixed(2)}`, stats.outstanding > 0 ? '#D32F2F' : COLORS.text)}
+        </Card>
+
+        <Card title="Staff">
+          {row('Active staff accounts',   stats.active_staff, '#2E7D32')}
+          {row('Total staff accounts',    stats.total_staff)}
         </Card>
 
       </div>

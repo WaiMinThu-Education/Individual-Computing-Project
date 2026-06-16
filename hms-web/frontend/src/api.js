@@ -1,6 +1,8 @@
 import axios from 'axios'
 
-const api = axios.create({ baseURL: '/api' })
+// In development, Vite proxies /api → localhost:8000
+// In production on Vercel, set VITE_API_URL to your Render backend URL
+const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api' })
 
 api.interceptors.request.use(cfg => {
   const token = localStorage.getItem('hms_token')

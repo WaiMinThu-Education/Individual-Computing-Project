@@ -10,14 +10,30 @@ from sqlalchemy import create_engine, Column, String, Float, DateTime, Boolean, 
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session
 import json
+import os
+from dotenv import load_dotenv
+from openai import OpenAI
+
+load_dotenv()
 
 from HMS import MedicalRecord, VitalSigns, RiskScorer, Alert, Account, Employee, Patient
+
+_openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY")) if os.getenv("OPENAI_API_KEY") else None
 
 
 # Database connection setup
 
-DATABASE_URL = "sqlite:///./hms.db"
-engine       = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./hms.db")
+
+# PostgreSQL from Render uses the postgres:// scheme — SQLAlchemy needs postgresql://
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    engine = create_engine(DATABASE_URL)
+
 SessionLocal = sessionmaker(bind=engine)
 Base         = declarative_base()
 
@@ -92,6 +108,7 @@ class DBMedicine(Base):
 class DBStaff(Base):
     __tablename__ = "staff"
     employee_id = Column(String, primary_key=True)
+    name        = Column(String, default="")
     role        = Column(String)
     hashed_pw   = Column(String)
     is_active   = Column(Boolean, default=True)
@@ -160,9 +177,14 @@ def get_db():
 
 app = FastAPI(title="Hospital Management System API")
 
+_allowed_origins = ["http://localhost:5173", "http://localhost:4173"]
+_frontend_url = os.environ.get("FRONTEND_URL", "")
+if _frontend_url:
+    _allowed_origins.append(_frontend_url)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -179,29 +201,84 @@ bearer      = HTTPBearer()
 SCORER      = RiskScorer("RS001")
 
 DEFAULT_STAFF = [
-    ("E001", "nurse123",  "Nurse"),
-    ("E002", "doctor123", "Doctor"),
-    ("E003", "recep123",  "Receptionist"),
-    ("E004", "pharma123", "Pharmacist"),
-    ("E005", "mgmt123",   "Management"),
+    ("E001", "nurse123",  "Nurse",          "Sarah Chen"),
+    ("E002", "doctor123", "Doctor",         "Dr. James Wilson"),
+    ("E003", "recep123",  "Receptionist",   "Maria Rodriguez"),
+    ("E004", "pharma123", "Pharmacist",     "David Park"),
+    ("E005", "mgmt123",   "Management",     "Linda Thompson"),
 ]
 
 def seed_staff():
+    from sqlalchemy import text
+    # Add name column to existing DB if missing
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("ALTER TABLE staff ADD COLUMN name TEXT DEFAULT ''"))
+            conn.commit()
+    except Exception:
+        pass  # Column already exists
+
     db = SessionLocal()
     try:
         if db.query(DBStaff).count() == 0:
-            for eid, pwd, role in DEFAULT_STAFF:
+            for eid, pwd, role, name in DEFAULT_STAFF:
                 db.add(DBStaff(
-                    employee_id=eid,
-                    role=role,
-                    hashed_pw=pwd_context.hash(pwd),
-                    is_active=True,
+                    employee_id=eid, name=name,
+                    role=role, hashed_pw=pwd_context.hash(pwd), is_active=True,
                 ))
+            db.commit()
+        else:
+            # Backfill names for existing accounts
+            for eid, pwd, role, name in DEFAULT_STAFF:
+                acc = db.query(DBStaff).filter(DBStaff.employee_id == eid).first()
+                if acc and not acc.name:
+                    acc.name = name
             db.commit()
     finally:
         db.close()
 
 seed_staff()
+
+SEED_MEDICINES = [
+    ("MED001","Paracetamol",         "Analgesic",               250,"tablets",  30),
+    ("MED002","Ibuprofen",           "Anti-inflammatory",        180,"tablets",  25),
+    ("MED003","Aspirin",             "Antiplatelet",             150,"tablets",  20),
+    ("MED004","Penicillin",          "Antibiotic",                80,"capsules", 15),
+    ("MED005","Metformin",           "Antidiabetic",             200,"tablets",  30),
+    ("MED006","Amoxicillin",         "Antibiotic",               120,"capsules", 20),
+    ("MED007","Omeprazole",          "Antacid",                   90,"capsules", 15),
+    ("MED008","Atorvastatin",        "Statin",                    70,"tablets",  15),
+    ("MED009","Lisinopril",          "ACE Inhibitor",             60,"tablets",  10),
+    ("MED010","Amlodipine",          "Calcium Channel Blocker",   55,"tablets",  10),
+    ("MED011","Metoprolol",          "Beta Blocker",              45,"tablets",  10),
+    ("MED012","Gabapentin",          "Anticonvulsant",            40,"capsules", 10),
+    ("MED013","Sertraline",          "Antidepressant",            35,"tablets",   8),
+    ("MED014","Losartan",            "ARB",                       30,"tablets",   8),
+    ("MED015","Salbutamol",          "Bronchodilator",            25,"ml",        5),
+    ("MED016","Prednisone",          "Corticosteroid",            20,"tablets",   5),
+    ("MED017","Hydrochlorothiazide", "Diuretic",                  50,"tablets",  10),
+    ("MED018","Simvastatin",         "Statin",                     8,"tablets",  10),
+    ("MED019","Levothyroxine",       "Thyroid Hormone",           15,"tablets",  15),
+    ("MED020","Warfarin",            "Anticoagulant",              3,"tablets",  10),
+    ("MED021","Morphine",            "Opioid Analgesic",          10,"ml",        8),
+    ("MED022","Insulin Glargine",    "Insulin",                   12,"vials",    10),
+    ("MED023","Doxycycline",         "Antibiotic",                60,"capsules", 12),
+    ("MED024","Cetirizine",          "Antihistamine",             90,"tablets",  15),
+    ("MED025","Ondansetron",         "Antiemetic",                45,"tablets",  10),
+]
+
+def seed_medicines():
+    db = SessionLocal()
+    try:
+        if db.query(DBMedicine).count() == 0:
+            for mid, name, cat, qty, unit, reorder in SEED_MEDICINES:
+                db.add(DBMedicine(medicine_id=mid, name=name, category=cat,
+                                  stock_qty=qty, unit=unit, reorder_level=reorder))
+            db.commit()
+    finally:
+        db.close()
+
+seed_medicines()
 
 def create_token(data):
     payload = data.copy()
@@ -231,7 +308,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     if not pwd_context.verify(body.password, acc.hashed_pw):
         raise HTTPException(status_code=401, detail="Incorrect password")
     token = create_token({"sub": acc.employee_id, "role": acc.role})
-    return {"access_token": token, "role": acc.role, "employee_id": acc.employee_id}
+    return {"access_token": token, "role": acc.role, "employee_id": acc.employee_id, "name": acc.name or ""}
 
 
 # Staff account endpoints
@@ -621,6 +698,36 @@ def list_dispenses(db: Session = Depends(get_db), user=Depends(current_user)):
         "timestamp":    d.timestamp.isoformat(),
     } for d in db.query(DBDispense).all()]
 
+@app.get("/dispenses/{dispense_id}/stock-check")
+def check_dispense_stock(dispense_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    d = db.query(DBDispense).filter(DBDispense.dispense_id == dispense_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Dispense record not found")
+
+    # Extract medication name from prescription string: "[DATE] MedName — ..."
+    text = d.prescription
+    med_name = ""
+    try:
+        after_bracket = text.split("] ", 1)[1] if "] " in text else text
+        med_name = after_bracket.split(" —")[0].split("  ")[0].strip()
+    except Exception:
+        med_name = text
+
+    medicines = db.query(DBMedicine).all()
+    match = None
+    for m in medicines:
+        if m.name.lower() in med_name.lower() or med_name.lower() in m.name.lower():
+            match = m
+            break
+
+    if not match:
+        return {"status": "not_found", "medicine": med_name, "qty": 0, "reorder_level": 0}
+    if match.stock_qty == 0:
+        return {"status": "out_of_stock", "medicine": match.name, "qty": 0, "reorder_level": match.reorder_level}
+    if match.stock_qty <= match.reorder_level:
+        return {"status": "low_stock", "medicine": match.name, "qty": match.stock_qty, "reorder_level": match.reorder_level}
+    return {"status": "ok", "medicine": match.name, "qty": match.stock_qty, "reorder_level": match.reorder_level}
+
 @app.patch("/dispenses/{dispense_id}/dispense")
 def dispense_prescription(dispense_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
     d = db.query(DBDispense).filter(DBDispense.dispense_id == dispense_id).first()
@@ -874,8 +981,219 @@ def change_password(body: PasswordChangeIn, db: Session = Depends(get_db), user=
     return {"message": "Password changed successfully"}
 
 
+# Stats endpoint — computes all dashboard counts in one DB round trip
+# Used by Management Overview and Reports so they don't have to fetch full arrays
+
+@app.get("/stats")
+def get_stats(db: Session = Depends(get_db), user=Depends(current_user)):
+    from sqlalchemy import func, case
+
+    def count(model, condition=None):
+        q = db.query(func.count()).select_from(model)
+        return (q.filter(condition).scalar() if condition is not None else q.scalar()) or 0
+
+    paid_revenue = db.query(func.sum(DBBill.total)).filter(DBBill.status == "paid").scalar() or 0.0
+    outstanding  = db.query(func.sum(DBBill.total)).filter(DBBill.status == "unpaid").scalar() or 0.0
+
+    # Alert risk breakdown
+    risk_rows = db.query(DBAlert.risk_level, func.count()).filter(DBAlert.status == "active").group_by(DBAlert.risk_level).all()
+    risk_breakdown = {r: c for r, c in risk_rows}
+
+    # Appointment status breakdown
+    appt_rows = db.query(DBAppointment.status, func.count()).group_by(DBAppointment.status).all()
+    appt_breakdown = {s: c for s, c in appt_rows}
+
+    # Top 5 doctors by appointment count
+    doctor_rows = (
+        db.query(DBAppointment.doctor_id, func.count().label("cnt"))
+        .filter(DBAppointment.doctor_id != "")
+        .group_by(DBAppointment.doctor_id)
+        .order_by(func.count().desc())
+        .limit(5)
+        .all()
+    )
+
+    # Medicine stock status
+    low_stock_rows = db.query(DBMedicine.name, DBMedicine.stock_qty, DBMedicine.reorder_level, DBMedicine.unit).all()
+    medicines_list = [
+        {"name": m.name, "stock_qty": m.stock_qty, "reorder_level": m.reorder_level,
+         "unit": m.unit, "low_stock": m.stock_qty <= m.reorder_level}
+        for m in low_stock_rows
+    ]
+
+    return {
+        "patients":          count(DBPatient),
+        "active_alerts":     count(DBAlert, DBAlert.status == "active"),
+        "total_alerts":      count(DBAlert),
+        "scheduled_appts":   appt_breakdown.get("Scheduled", 0),
+        "completed_appts":   appt_breakdown.get("Completed", 0),
+        "cancelled_appts":   appt_breakdown.get("Cancelled", 0),
+        "pending_appts":     appt_breakdown.get("Pending", 0),
+        "total_appts":       sum(appt_breakdown.values()),
+        "pending_dispenses": count(DBDispense, DBDispense.status == "pending"),
+        "dispensed_count":   count(DBDispense, DBDispense.status == "dispensed"),
+        "total_dispenses":   count(DBDispense),
+        "low_stock_count":   sum(1 for m in medicines_list if m["low_stock"]),
+        "total_medicines":   len(medicines_list),
+        "medicines":         medicines_list,
+        "active_staff":      count(DBStaff, DBStaff.is_active == True),
+        "total_staff":       count(DBStaff),
+        "paid_bills":        count(DBBill, DBBill.status == "paid"),
+        "unpaid_bills":      count(DBBill, DBBill.status == "unpaid"),
+        "total_bills":       count(DBBill),
+        "revenue":           round(float(paid_revenue), 2),
+        "outstanding":       round(float(outstanding), 2),
+        "risk_breakdown":    risk_breakdown,
+        "appt_breakdown":    appt_breakdown,
+        "top_doctors":       [{"label": d, "value": c} for d, c in doctor_rows],
+        "patients_with_alerts": count(DBAlert, DBAlert.status == "active"),
+        "total_diagnoses":   db.query(func.count()).select_from(DBPatient).scalar() or 0,
+    }
+
+
 # Health check
 
 @app.get("/")
 def root():
     return {"status": "HMS API running"}
+
+
+# AI Chat endpoint
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+class ChatRequest(BaseModel):
+    message: str
+    history: Optional[List[ChatMessage]] = []
+
+def _build_system_context(db: Session) -> str:
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+
+    patients   = db.query(DBPatient).all()
+    alerts     = db.query(DBAlert).filter(DBAlert.status == "active").all()
+    appts_today = db.query(DBAppointment).filter(DBAppointment.date == today).all()
+    medicines  = db.query(DBMedicine).all()
+    low_stock  = [m for m in medicines if m.stock_qty <= m.reorder_level]
+    pending_rx = db.query(DBDispense).filter(DBDispense.status == "pending").all()
+    unpaid     = db.query(DBBill).filter(DBBill.status == "unpaid").all()
+
+    patient_lines = []
+    for p in patients:
+        diags = json.loads(p.diagnoses)
+        rxs   = json.loads(p.prescriptions)
+        patient_lines.append(
+            f"  - {p.name} (ID: {p.patient_id}, Phone: {p.phone or 'N/A'}, "
+            f"Diagnoses: {len(diags)}, Prescriptions: {len(rxs)})"
+        )
+
+    alert_lines = [
+        f"  - {a.patient_name} (ID: {a.patient_id}) — {a.risk_level} risk: {', '.join(json.loads(a.flags))}"
+        for a in alerts
+    ]
+
+    appt_lines = [
+        f"  - {a.patient_name} at {a.time} (Reason: {a.reason or 'General'}, Status: {a.status})"
+        for a in appts_today
+    ]
+
+    stock_lines = [
+        f"  - {m.name} (ID: {m.medicine_id}): {m.stock_qty} {m.unit} remaining (reorder at {m.reorder_level})"
+        for m in low_stock
+    ]
+
+    pending_lines = [
+        f"  - {d.patient_name}: {d.prescription}"
+        for d in pending_rx
+    ]
+
+    unpaid_lines = [
+        f"  - {b.patient_name}: ${b.total:.2f} (Bill {b.bill_id})"
+        for b in unpaid[:10]
+    ]
+
+    sections = [
+        f"Today's date: {today}",
+        f"\nPATIENTS REGISTERED ({len(patients)} total):",
+        "\n".join(patient_lines) if patient_lines else "  None",
+        f"\nACTIVE ALERTS ({len(alerts)}):",
+        "\n".join(alert_lines) if alert_lines else "  None",
+        f"\nTODAY'S APPOINTMENTS ({len(appts_today)}):",
+        "\n".join(appt_lines) if appt_lines else "  None",
+        f"\nLOW STOCK MEDICINES ({len(low_stock)}):",
+        "\n".join(stock_lines) if stock_lines else "  None — all medicines adequately stocked",
+        f"\nPENDING PRESCRIPTIONS TO DISPENSE ({len(pending_rx)}):",
+        "\n".join(pending_lines) if pending_lines else "  None",
+        f"\nUNPAID BILLS ({len(unpaid)}):",
+        "\n".join(unpaid_lines) if unpaid_lines else "  None",
+    ]
+
+    return "\n".join(sections)
+
+def _get_patient_detail(pid_or_name: str, db: Session) -> str:
+    p = db.query(DBPatient).filter(
+        (DBPatient.patient_id == pid_or_name) | (DBPatient.name.ilike(f"%{pid_or_name}%"))
+    ).first()
+    if not p:
+        return ""
+    vitals = db.query(DBVital).filter(DBVital.patient_id == p.patient_id).order_by(DBVital.timestamp.desc()).limit(3).all()
+    vital_lines = [
+        f"    [{v.timestamp.strftime('%Y-%m-%d %H:%M')}] HR:{v.heart_rate} BP:{v.bp_systolic}/{v.bp_diastolic} O2:{v.oxygen_level}% Temp:{v.temperature}°C"
+        for v in vitals
+    ]
+    diags = json.loads(p.diagnoses)
+    rxs   = json.loads(p.prescriptions)
+    visits = json.loads(p.visit_history)
+    lines = [
+        f"\nDETAILED RECORD FOR {p.name} ({p.patient_id}):",
+        f"  Phone: {p.phone}  Email: {p.email}",
+        f"  Emergency Contact: {p.emergency_contact}",
+        f"  ID: {p.id_type} {p.id_number}",
+        f"  Diagnoses ({len(diags)}): " + ("; ".join(diags[-5:]) if diags else "None"),
+        f"  Prescriptions ({len(rxs)}): " + ("; ".join(rxs[-5:]) if rxs else "None"),
+        f"  Visit Notes: " + ("; ".join(visits[-3:]) if visits else "None"),
+        f"  Recent Vitals:",
+    ] + (vital_lines if vital_lines else ["    No vitals recorded"])
+    return "\n".join(lines)
+
+@app.post("/ai/chat")
+def ai_chat(body: ChatRequest, db: Session = Depends(get_db), user=Depends(current_user)):
+    if not _openai_client:
+        raise HTTPException(status_code=503, detail="AI service not configured — OPENAI_API_KEY missing")
+
+    context = _build_system_context(db)
+
+    # Check if the user message mentions a patient name or ID — if so, enrich context
+    msg_lower = body.message.lower()
+    for p in db.query(DBPatient).all():
+        if p.name.lower() in msg_lower or p.patient_id.lower() in msg_lower:
+            context += _get_patient_detail(p.patient_id, db)
+            break
+
+    system_prompt = f"""You are an AI assistant embedded in a Hospital Management System (HMS).
+You have access to live data from the hospital database as of right now.
+Answer questions accurately using this data. Be concise and professional.
+If asked about a patient, provide their details from the data below.
+If asked about stock levels, appointments, tasks, or billing — use the data below.
+For general medical or software questions, answer from your knowledge.
+
+LIVE HOSPITAL DATA:
+{context}
+
+You are speaking with employee {user['sub']} (Role: {user['role']}).
+"""
+
+    messages = [{"role": "system", "content": system_prompt}]
+    for h in body.history[-10:]:
+        messages.append({"role": h.role, "content": h.content})
+    messages.append({"role": "user", "content": body.message})
+
+    response = _openai_client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=messages,
+        max_tokens=600,
+        temperature=0.4,
+    )
+
+    return {"reply": response.choices[0].message.content}

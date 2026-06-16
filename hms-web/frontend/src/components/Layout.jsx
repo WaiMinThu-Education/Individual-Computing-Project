@@ -80,9 +80,10 @@ function PasswordModal({ onClose }) {
 }
 
 export default function Layout({ role, employeeId, navItems, children }) {
-  const navigate  = useNavigate()
-  const location  = useLocation()
+  const navigate   = useNavigate()
+  const location   = useLocation()
   const [showPw, setShowPw] = useState(false)
+  const staffName  = localStorage.getItem('hms_name') || ''
 
   function logout() {
     localStorage.clear()
@@ -98,7 +99,11 @@ export default function Layout({ role, employeeId, navItems, children }) {
       <nav style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 24px', height: 55, backgroundColor: COLORS.primary, flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span style={{ color: 'white', fontWeight: 'bold', fontSize: 15 }}>🏥 Hospital Management System</span>
-          <span style={{ color: '#BDD7F5', fontSize: 13 }}>{role} Portal | ID: {employeeId}</span>
+          <span style={{ color: '#BDD7F5', fontSize: 13 }}>
+            {staffName && <span style={{ color: 'white', fontWeight: '600' }}>{staffName}</span>}
+            {staffName && ' · '}
+            {role} Portal | ID: {employeeId}
+          </span>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={() => setShowPw(true)}
