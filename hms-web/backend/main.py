@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import create_engine, Column, String, Float, DateTime, Boolean, Text, Integer
 from sqlalchemy.ext.declarative import declarative_base
@@ -232,7 +232,11 @@ app.add_middleware(
 
 SECRET_KEY  = "hms-dev-secret"
 ALGORITHM   = "HS256"
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+def hash_password(pwd):
+    return bcrypt.hashpw(pwd[:72].encode(), bcrypt.gensalt()).decode()
+
+def verify_password(plain, hashed):
+    return bcrypt.checkpw(plain[:72].encode(), hashed.encode())
 bearer      = HTTPBearer()
 SCORER      = RiskScorer("RS001")
 
@@ -260,7 +264,7 @@ def seed_staff():
             for eid, pwd, role, name in DEFAULT_STAFF:
                 db.add(DBStaff(
                     employee_id=eid, name=name,
-                    role=role, hashed_pw=pwd_context.hash(pwd[:72]), is_active=True,
+                    role=role, hashed_pw=hash_password(pwd), is_active=True,
                 ))
             db.commit()
         else:
@@ -341,7 +345,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Employee ID not found")
     if not acc.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated")
-    if not pwd_context.verify(body.password, acc.hashed_pw):
+    if not verify_password(body.password, acc.hashed_pw):
         raise HTTPException(status_code=401, detail="Incorrect password")
     token = create_token({"sub": acc.employee_id, "role": acc.role})
     return {"access_token": token, "role": acc.role, "employee_id": acc.employee_id, "name": acc.name or ""}
@@ -1002,11 +1006,11 @@ def change_password(body: PasswordChangeIn, db: Session = Depends(get_db), user=
     acc = db.query(DBStaff).filter(DBStaff.employee_id == user["sub"]).first()
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
-    if not pwd_context.verify(body.current_password, acc.hashed_pw):
+    if not verify_password(body.current_password, acc.hashed_pw):
         raise HTTPException(status_code=401, detail="Current password is incorrect")
     if len(body.new_password) < 6:
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
-    acc.hashed_pw = pwd_context.hash(body.new_password)
+    acc.hashed_pw = hash_password(body.new_password)
     db.add(DBAuditLog(
         employee_id=user["sub"],
         action="password_changed",
