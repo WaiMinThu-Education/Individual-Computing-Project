@@ -260,7 +260,7 @@ def seed_staff():
             for eid, pwd, role, name in DEFAULT_STAFF:
                 db.add(DBStaff(
                     employee_id=eid, name=name,
-                    role=role, hashed_pw=pwd_context.hash(pwd), is_active=True,
+                    role=role, hashed_pw=pwd_context.hash(pwd[:72]), is_active=True,
                 ))
             db.commit()
         else:
