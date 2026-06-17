@@ -379,6 +379,9 @@ def toggle_staff(eid: str, db: Session = Depends(get_db), user=Depends(current_u
 class PatientIn(BaseModel):
     patient_id:        Optional[str] = None
     name:              str
+    age:               Optional[int] = 0
+    gender:            Optional[str] = ""
+    blood_type:        Optional[str] = ""
     phone:             Optional[str] = ""
     email:             Optional[str] = ""
     emergency_contact: Optional[str] = ""
@@ -387,16 +390,27 @@ class PatientIn(BaseModel):
 
 @app.get("/patients")
 def list_patients(db: Session = Depends(get_db), user=Depends(current_user)):
-    patients    = db.query(DBPatient).all()
-    alerts      = db.query(DBAlert).filter(DBAlert.status == "active").all()
-    active_pids = {a.patient_id for a in alerts}
+    from sqlalchemy import func
+
+    patients = db.query(DBPatient).all()
+
+    # Single grouped query instead of looping per patient (avoids N+1 queries)
+    diag_counts = dict(db.query(DBDiagnosis.patient_id, func.count()).group_by(DBDiagnosis.patient_id).all())
+    rx_counts   = dict(db.query(DBPrescription.patient_id, func.count()).group_by(DBPrescription.patient_id).all())
+
+    alerts      = db.query(DBAlert.patient_id).filter(DBAlert.status == "active").all()
+    active_pids = {a[0] for a in alerts}
+
     return [{
         "patient_id":    p.patient_id,
         "name":          p.name,
+        "age":           p.age,
+        "gender":        p.gender,
+        "blood_type":    p.blood_type,
         "phone":         p.phone,
         "email":         p.email,
-        "diagnoses":     len(json.loads(p.diagnoses)),
-        "prescriptions": len(json.loads(p.prescriptions)),
+        "diagnoses":     diag_counts.get(p.patient_id, 0),
+        "prescriptions": rx_counts.get(p.patient_id, 0),
         "has_alert":     p.patient_id in active_pids,
     } for p in patients]
 
@@ -413,8 +427,9 @@ def add_patient(body: PatientIn, db: Session = Depends(get_db), user=Depends(cur
             count += 1
             pid = f"PAT{count+1:04d}"
     patient = DBPatient(
-        patient_id=pid, name=body.name, phone=body.phone,
-        email=body.email, emergency_contact=body.emergency_contact,
+        patient_id=pid, name=body.name,
+        age=body.age, gender=body.gender, blood_type=body.blood_type,
+        phone=body.phone, email=body.email, emergency_contact=body.emergency_contact,
         id_type=body.id_type, id_number=body.id_number,
     )
     db.add(patient)
@@ -439,15 +454,46 @@ def get_patient(pid: str, db: Session = Depends(get_db), user=Depends(current_us
     p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
+
+    diagnoses     = db.query(DBDiagnosis).filter(DBDiagnosis.patient_id == pid).all()
+    prescriptions = db.query(DBPrescription).filter(DBPrescription.patient_id == pid).all()
+    test_results  = db.query(DBTestResult).filter(DBTestResult.patient_id == pid).all()
+
     return {
         "patient_id":        p.patient_id,
         "name":              p.name,
+        "age":               p.age,
+        "gender":            p.gender,
+        "blood_type":        p.blood_type,
         "phone":             p.phone,
         "email":             p.email,
         "emergency_contact": p.emergency_contact,
-        "diagnoses":         json.loads(p.diagnoses),
-        "prescriptions":     json.loads(p.prescriptions),
         "visit_history":     json.loads(p.visit_history),
+        "diagnoses": [{
+            "diagnosis_id": d.diagnosis_id,
+            "condition":    d.condition,
+            "notes":        d.notes,
+            "doctor_id":    d.doctor_id,
+            "timestamp":    d.timestamp.isoformat(),
+        } for d in diagnoses],
+        "prescriptions": [{
+            "prescription_id": rx.prescription_id,
+            "medication":      rx.medication,
+            "dosage":          rx.dosage,
+            "frequency":       rx.frequency,
+            "duration":        rx.duration,
+            "instructions":    rx.instructions,
+            "doctor_id":       rx.doctor_id,
+            "timestamp":       rx.timestamp.isoformat(),
+        } for rx in prescriptions],
+        "test_results": [{
+            "result_id":  r.result_id,
+            "test_name":  r.test_name,
+            "result":     r.result,
+            "notes":      r.notes,
+            "doctor_id":  r.doctor_id,
+            "timestamp":  r.timestamp.isoformat(),
+        } for r in test_results],
     }
 
 
@@ -551,13 +597,13 @@ def add_diagnosis(pid: str, body: DiagnosisIn, db: Session = Depends(get_db), us
     p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    entry     = f"[{timestamp}] {body.condition}"
-    if body.notes:
-        entry += f" — {body.notes}"
-    diagnoses = json.loads(p.diagnoses)
-    diagnoses.append(entry)
-    p.diagnoses = json.dumps(diagnoses)
+    diagnosis = DBDiagnosis(
+        patient_id=pid,
+        condition=body.condition,
+        notes=body.notes,
+        doctor_id=user["sub"],
+    )
+    db.add(diagnosis)
     db.commit()
     return {"message": "Diagnosis saved"}
 
@@ -576,16 +622,23 @@ def add_prescription(pid: str, body: PrescriptionIn, db: Session = Depends(get_d
     p = db.query(DBPatient).filter(DBPatient.patient_id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    parts     = [f"[{timestamp}]", body.medication]
-    if body.dosage:       parts.append(body.dosage)
-    if body.frequency:    parts.append(f"x {body.frequency}")
-    if body.duration:     parts.append(f"for {body.duration}")
-    if body.instructions: parts.append(f"— {body.instructions}")
-    entry         = "  ".join(parts)
-    prescriptions = json.loads(p.prescriptions)
-    prescriptions.append(entry)
-    p.prescriptions = json.dumps(prescriptions)
+
+    rx = DBPrescription(
+        patient_id=pid,
+        medication=body.medication,
+        dosage=body.dosage,
+        frequency=body.frequency,
+        duration=body.duration,
+        instructions=body.instructions,
+        doctor_id=user["sub"],
+    )
+    db.add(rx)
+    db.flush()
+
+    summary = f"{body.medication}"
+    if body.dosage:    summary += f" {body.dosage}"
+    if body.frequency: summary += f" x {body.frequency}"
+    if body.duration:  summary += f" for {body.duration}"
 
     # Auto create a dispense record for the pharmacist
     dispense_count = db.query(DBDispense).count()
@@ -593,7 +646,8 @@ def add_prescription(pid: str, body: PrescriptionIn, db: Session = Depends(get_d
         dispense_id=f"DSP{dispense_count+1:03d}",
         patient_id=pid,
         patient_name=p.name,
-        prescription=entry,
+        prescription_id=rx.prescription_id,
+        prescription=summary,
         status="pending",
     )
     db.add(dispense)
@@ -1109,23 +1163,27 @@ class ChatRequest(BaseModel):
     history: Optional[List[ChatMessage]] = []
 
 def _build_system_context(db: Session) -> str:
+    from sqlalchemy import func
+
     today = datetime.utcnow().strftime("%Y-%m-%d")
 
-    patients   = db.query(DBPatient).all()
+    patients   = db.query(DBPatient).limit(50).all()
     alerts     = db.query(DBAlert).filter(DBAlert.status == "active").all()
     appts_today = db.query(DBAppointment).filter(DBAppointment.date == today).all()
     medicines  = db.query(DBMedicine).all()
     low_stock  = [m for m in medicines if m.stock_qty <= m.reorder_level]
     pending_rx = db.query(DBDispense).filter(DBDispense.status == "pending").all()
     unpaid     = db.query(DBBill).filter(DBBill.status == "unpaid").all()
+    total_patients = db.query(DBPatient).count()
+
+    diag_counts = dict(db.query(DBDiagnosis.patient_id, func.count()).group_by(DBDiagnosis.patient_id).all())
+    rx_counts   = dict(db.query(DBPrescription.patient_id, func.count()).group_by(DBPrescription.patient_id).all())
 
     patient_lines = []
     for p in patients:
-        diags = json.loads(p.diagnoses)
-        rxs   = json.loads(p.prescriptions)
         patient_lines.append(
             f"  - {p.name} (ID: {p.patient_id}, Phone: {p.phone or 'N/A'}, "
-            f"Diagnoses: {len(diags)}, Prescriptions: {len(rxs)})"
+            f"Diagnoses: {diag_counts.get(p.patient_id, 0)}, Prescriptions: {rx_counts.get(p.patient_id, 0)})"
         )
 
     alert_lines = [
@@ -1155,7 +1213,7 @@ def _build_system_context(db: Session) -> str:
 
     sections = [
         f"Today's date: {today}",
-        f"\nPATIENTS REGISTERED ({len(patients)} total):",
+        f"\nPATIENTS REGISTERED ({total_patients} total, showing up to 50):",
         "\n".join(patient_lines) if patient_lines else "  None",
         f"\nACTIVE ALERTS ({len(alerts)}):",
         "\n".join(alert_lines) if alert_lines else "  None",
@@ -1182,16 +1240,19 @@ def _get_patient_detail(pid_or_name: str, db: Session) -> str:
         f"    [{v.timestamp.strftime('%Y-%m-%d %H:%M')}] HR:{v.heart_rate} BP:{v.bp_systolic}/{v.bp_diastolic} O2:{v.oxygen_level}% Temp:{v.temperature}°C"
         for v in vitals
     ]
-    diags = json.loads(p.diagnoses)
-    rxs   = json.loads(p.prescriptions)
+    diags  = db.query(DBDiagnosis).filter(DBDiagnosis.patient_id == p.patient_id).order_by(DBDiagnosis.timestamp.desc()).limit(5).all()
+    rxs    = db.query(DBPrescription).filter(DBPrescription.patient_id == p.patient_id).order_by(DBPrescription.timestamp.desc()).limit(5).all()
     visits = json.loads(p.visit_history)
+    diag_strs = [f"{d.condition} ({d.notes})" if d.notes else d.condition for d in diags]
+    rx_strs   = [f"{rx.medication} {rx.dosage}".strip() for rx in rxs]
     lines = [
         f"\nDETAILED RECORD FOR {p.name} ({p.patient_id}):",
+        f"  Age: {p.age}  Gender: {p.gender}  Blood Type: {p.blood_type}",
         f"  Phone: {p.phone}  Email: {p.email}",
         f"  Emergency Contact: {p.emergency_contact}",
         f"  ID: {p.id_type} {p.id_number}",
-        f"  Diagnoses ({len(diags)}): " + ("; ".join(diags[-5:]) if diags else "None"),
-        f"  Prescriptions ({len(rxs)}): " + ("; ".join(rxs[-5:]) if rxs else "None"),
+        f"  Diagnoses ({len(diag_strs)}): " + ("; ".join(diag_strs) if diag_strs else "None"),
+        f"  Prescriptions ({len(rx_strs)}): " + ("; ".join(rx_strs) if rx_strs else "None"),
         f"  Visit Notes: " + ("; ".join(visits[-3:]) if visits else "None"),
         f"  Recent Vitals:",
     ] + (vital_lines if vital_lines else ["    No vitals recorded"])
