@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import api from '../api'
-import ChatWidget from './ChatWidget'
+import ChatWidget from './Chatwidget'
 
 export const COLORS = {
   primary:      '#1A73E8',
