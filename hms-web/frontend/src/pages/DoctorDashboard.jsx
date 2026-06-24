@@ -100,12 +100,24 @@ function RecordModal({ patient, onClose }) {
             <Section title="Diagnoses">
               {record.diagnoses.length === 0
                 ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>None recorded.</p>
-                : record.diagnoses.map((d, i) => <p key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: `1px solid ${COLORS.border}`, color: COLORS.text }}>{d}</p>)}
+                : record.diagnoses.map((d, i) => (
+                  <div key={i} style={{ padding: '6px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+                    <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof d === 'object' ? d.condition : d}</span>
+                    {typeof d === 'object' && d.notes && <span style={{ color: COLORS.subtext }}> — {d.notes}</span>}
+                    {typeof d === 'object' && d.timestamp && <span style={{ float: 'right', color: COLORS.subtext, fontSize: 11 }}>{new Date(d.timestamp).toLocaleDateString()}</span>}
+                  </div>
+                ))}
             </Section>
             <Section title="Prescriptions">
               {record.prescriptions.length === 0
                 ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>None recorded.</p>
-                : record.prescriptions.map((p, i) => <p key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: `1px solid ${COLORS.border}`, color: COLORS.text }}>{p}</p>)}
+                : record.prescriptions.map((rx, i) => (
+                  <div key={i} style={{ padding: '6px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+                    <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof rx === 'object' ? rx.medication : rx}</span>
+                    {typeof rx === 'object' && <span style={{ color: COLORS.subtext }}> {[rx.dosage, rx.frequency, rx.duration].filter(Boolean).join(' · ')}</span>}
+                    {typeof rx === 'object' && rx.timestamp && <span style={{ float: 'right', color: COLORS.subtext, fontSize: 11 }}>{new Date(rx.timestamp).toLocaleDateString()}</span>}
+                  </div>
+                ))}
             </Section>
             <Section title="Visit Notes">
               {record.visit_history.length === 0
@@ -249,7 +261,13 @@ function MedicalRecords() {
                 {record.diagnoses.length === 0
                   ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No diagnoses recorded yet.</p>
                   : [...record.diagnoses].reverse().map((d, i) => (
-                    <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13, color: COLORS.text }}>{d}</div>
+                    <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof d === 'object' ? d.condition : d}</span>
+                        {typeof d === 'object' && d.timestamp && <span style={{ color: COLORS.subtext, fontSize: 11 }}>{new Date(d.timestamp).toLocaleDateString()}</span>}
+                      </div>
+                      {typeof d === 'object' && d.notes && <p style={{ color: COLORS.subtext, margin: '2px 0 0', fontSize: 12 }}>{d.notes}</p>}
+                    </div>
                   ))}
               </Card>
             </>
@@ -275,8 +293,14 @@ function MedicalRecords() {
               <Card title="Prescription History">
                 {record.prescriptions.length === 0
                   ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No prescriptions recorded yet.</p>
-                  : [...record.prescriptions].reverse().map((p, i) => (
-                    <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13, color: COLORS.text }}>{p}</div>
+                  : [...record.prescriptions].reverse().map((rx, i) => (
+                    <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof rx === 'object' ? rx.medication : rx}</span>
+                        {typeof rx === 'object' && rx.timestamp && <span style={{ color: COLORS.subtext, fontSize: 11 }}>{new Date(rx.timestamp).toLocaleDateString()}</span>}
+                      </div>
+                      {typeof rx === 'object' && <p style={{ color: COLORS.subtext, margin: '2px 0 0', fontSize: 12 }}>{[rx.dosage, rx.frequency, rx.duration].filter(Boolean).join(' · ')}</p>}
+                    </div>
                   ))}
               </Card>
             </>
