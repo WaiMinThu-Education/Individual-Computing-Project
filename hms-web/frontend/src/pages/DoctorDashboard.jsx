@@ -428,7 +428,13 @@ function Diagnose() {
         {history.length === 0
           ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No diagnoses recorded yet.</p>
           : [...history].reverse().map((d, i) => (
-            <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13, color: COLORS.text }}>{d}</div>
+            <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof d === 'object' ? d.condition : d}</span>
+                {typeof d === 'object' && d.timestamp && <span style={{ color: COLORS.subtext, fontSize: 11 }}>{new Date(d.timestamp).toLocaleDateString()}</span>}
+              </div>
+              {typeof d === 'object' && d.notes && <p style={{ color: COLORS.subtext, margin: '2px 0 0', fontSize: 12 }}>{d.notes}</p>}
+            </div>
           ))}
       </Card>
     </div>
@@ -491,8 +497,14 @@ function Prescriptions() {
       <Card title="Prescription History">
         {history.length === 0
           ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>No prescriptions recorded yet.</p>
-          : [...history].reverse().map((p, i) => (
-            <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13, color: COLORS.text }}>{p}</div>
+          : [...history].reverse().map((rx, i) => (
+            <div key={i} style={{ padding: '8px 0', borderBottom: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ fontWeight: '600', color: COLORS.text }}>{typeof rx === 'object' ? rx.medication : rx}</span>
+                {typeof rx === 'object' && rx.timestamp && <span style={{ color: COLORS.subtext, fontSize: 11 }}>{new Date(rx.timestamp).toLocaleDateString()}</span>}
+              </div>
+              {typeof rx === 'object' && <p style={{ color: COLORS.subtext, margin: '2px 0 0', fontSize: 12 }}>{[rx.dosage, rx.frequency, rx.duration].filter(Boolean).join(' · ')}</p>}
+            </div>
           ))}
       </Card>
     </div>
