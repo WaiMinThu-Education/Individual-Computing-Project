@@ -461,6 +461,12 @@ function VitalSigns() {
           {result.flags.length === 0
             ? <p style={{ fontSize: 13, margin: 0 }}>✓ All vitals within normal range.</p>
             : result.flags.map((f, i) => <p key={i} style={{ fontSize: 13, margin: '2px 0' }}>⚠ {f}</p>)}
+          {result.predicted_complications && result.predicted_complications.length > 0 && (
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.4)' }}>
+              <p style={{ fontWeight: 'bold', fontSize: 13, margin: '0 0 4px' }}>Predicted Complications:</p>
+              {result.predicted_complications.map((c, i) => <p key={i} style={{ fontSize: 13, margin: '2px 0' }}>⚠ {c}</p>)}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -493,6 +499,12 @@ function Alerts() {
               <p style={{ fontWeight: 'bold', fontSize: 16, margin: '0 0 4px' }}>{a.risk_level} — {a.patient_name}</p>
               <p style={{ fontSize: 12, opacity: 0.9, margin: '0 0 8px' }}>{new Date(a.timestamp).toLocaleString()}</p>
               {a.flags.map((f, i) => <p key={i} style={{ fontSize: 13, margin: '2px 0' }}>⚠ {f}</p>)}
+              {a.predicted_complications && a.predicted_complications.length > 0 && (
+                <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.4)' }}>
+                  <p style={{ fontWeight: 'bold', fontSize: 12, margin: '0 0 4px' }}>Predicted Complications:</p>
+                  {a.predicted_complications.map((c, i) => <p key={i} style={{ fontSize: 13, margin: '2px 0' }}>⚠ {c}</p>)}
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <Btn small color="#F57C00" onClick={() => ack(a.alert_id)}>✓ Acknowledge</Btn>

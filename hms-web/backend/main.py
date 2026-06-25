@@ -16,7 +16,7 @@ from openai import OpenAI
 
 load_dotenv()
 
-from HMS import MedicalRecord, VitalSigns, RiskScorer, Alert, Account, Employee, Patient
+from HMS import MedicalRecord, VitalSigns, RiskScorer, Alert, Account, Employee, Patient, predict_complications
 
 _openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY")) if os.getenv("OPENAI_API_KEY") else None
 
@@ -72,6 +72,7 @@ class DBAlert(Base):
     patient_name = Column(String)
     risk_level   = Column(String)
     flags        = Column(Text, default="[]")
+    predicted_complications = Column(Text, default="[]")
     status       = Column(String, default="active")
     timestamp    = Column(DateTime, default=datetime.utcnow)
 
@@ -198,8 +199,25 @@ class DBNotificationLog(Base):
     status      = Column(String, default="sent")   # simulated
     timestamp   = Column(DateTime, default=datetime.utcnow)
 
+class DBPrediction(Base):
+    __tablename__ = "predictions"
+    prediction_id = Column(Integer, primary_key=True, autoincrement=True)
+    patient_id    = Column(String)
+    complications = Column(Text, default="[]")
+    timestamp     = Column(DateTime, default=datetime.utcnow)
+
 # Create all tables
 Base.metadata.create_all(bind=engine)
+
+# create_all only creates missing tables — it does not add columns to
+# tables that already existed before this column was introduced.
+try:
+    from sqlalchemy import text as _text
+    with engine.connect() as _conn:
+        _conn.execute(_text("ALTER TABLE alerts ADD COLUMN predicted_complications TEXT DEFAULT '[]'"))
+        _conn.commit()
+except Exception:
+    pass  # Column already exists
 
 def get_db():
     db = SessionLocal()
@@ -401,6 +419,12 @@ def list_patients(db: Session = Depends(get_db), user=Depends(current_user)):
     alerts      = db.query(DBAlert.patient_id).filter(DBAlert.status == "active").all()
     active_pids = {a[0] for a in alerts}
 
+    # Latest predicted complications per patient (rows ordered newest-first, keep first seen)
+    latest_predictions = {}
+    for pr in db.query(DBPrediction).order_by(DBPrediction.timestamp.desc()).all():
+        if pr.patient_id not in latest_predictions:
+            latest_predictions[pr.patient_id] = json.loads(pr.complications)
+
     return [{
         "patient_id":    p.patient_id,
         "name":          p.name,
@@ -412,6 +436,7 @@ def list_patients(db: Session = Depends(get_db), user=Depends(current_user)):
         "diagnoses":     diag_counts.get(p.patient_id, 0),
         "prescriptions": rx_counts.get(p.patient_id, 0),
         "has_alert":     p.patient_id in active_pids,
+        "predicted_complications": latest_predictions.get(p.patient_id, []),
     } for p in patients]
 
 @app.post("/patients")
@@ -458,6 +483,7 @@ def get_patient(pid: str, db: Session = Depends(get_db), user=Depends(current_us
     diagnoses     = db.query(DBDiagnosis).filter(DBDiagnosis.patient_id == pid).all()
     prescriptions = db.query(DBPrescription).filter(DBPrescription.patient_id == pid).all()
     test_results  = db.query(DBTestResult).filter(DBTestResult.patient_id == pid).all()
+    predictions   = db.query(DBPrediction).filter(DBPrediction.patient_id == pid).order_by(DBPrediction.timestamp.desc()).first()
 
     return {
         "patient_id":        p.patient_id,
@@ -469,6 +495,7 @@ def get_patient(pid: str, db: Session = Depends(get_db), user=Depends(current_us
         "email":             p.email,
         "emergency_contact": p.emergency_contact,
         "visit_history":     json.loads(p.visit_history),
+        "predicted_complications": json.loads(predictions.complications) if predictions else [],
         "diagnoses": [{
             "diagnosis_id": d.diagnosis_id,
             "condition":    d.condition,
@@ -525,6 +552,8 @@ def add_vitals(pid: str, body: VitalsIn, db: Session = Depends(get_db), user=Dep
     vs      = VitalSigns(f"VS{pid}", patient)
     vs.add_reading(body.heart_rate, body.bp_systolic, body.bp_diastolic, body.oxygen_level, body.temperature)
     risk_level, flags = SCORER.assess_patient(vs)
+    complications = predict_complications(vs.get_latest_reading(), flags)
+    db.add(DBPrediction(patient_id=pid, complications=json.dumps(complications)))
 
     # Only create an alert if risk is moderate or above
     if risk_level in ["Moderate", "High", "Critical"]:
@@ -533,11 +562,12 @@ def add_vitals(pid: str, body: VitalsIn, db: Session = Depends(get_db), user=Dep
             alert_id=f"ALT{alert_count+1:03d}",
             patient_id=pid, patient_name=p.name,
             risk_level=risk_level, flags=json.dumps(flags),
+            predicted_complications=json.dumps(complications),
         )
         db.add(alert)
 
     db.commit()
-    return {"message": "Vitals recorded", "risk_level": risk_level, "flags": flags}
+    return {"message": "Vitals recorded", "risk_level": risk_level, "flags": flags, "predicted_complications": complications}
 
 @app.get("/patients/{pid}/vitals")
 def get_vitals(pid: str, db: Session = Depends(get_db), user=Depends(current_user)):
@@ -563,6 +593,7 @@ def list_alerts(db: Session = Depends(get_db), user=Depends(current_user)):
         "patient_name": a.patient_name,
         "risk_level":   a.risk_level,
         "flags":        json.loads(a.flags),
+        "predicted_complications": json.loads(a.predicted_complications),
         "status":       a.status,
         "timestamp":    a.timestamp.isoformat(),
     } for a in alerts]
