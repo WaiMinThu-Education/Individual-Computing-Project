@@ -124,6 +124,11 @@ function RecordModal({ patient, onClose }) {
                 ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>None recorded.</p>
                 : record.visit_history.map((v, i) => <p key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: `1px solid ${COLORS.border}`, color: COLORS.text }}>{v}</p>)}
             </Section>
+            <Section title="Predicted Complications">
+              {!record.predicted_complications || record.predicted_complications.length === 0
+                ? <p style={{ color: COLORS.subtext, fontSize: 13 }}>None predicted.</p>
+                : record.predicted_complications.map((c, i) => <p key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: `1px solid ${COLORS.border}`, color: '#D32F2F' }}>⚠ {c}</p>)}
+            </Section>
           </>
         )}
         <div style={{ marginTop: 20 }}>
@@ -349,7 +354,7 @@ function Patients() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr style={{ backgroundColor: '#D6E8FA' }}>
-                  {['Patient ID', 'Name', 'Phone', 'Diagnoses', 'Prescriptions', 'Alert', 'Action'].map(h => (
+                  {['Patient ID', 'Name', 'Phone', 'Diagnoses', 'Prescriptions', 'Alert', 'Predictions', 'Action'].map(h => (
                     <th key={h} style={{ padding: '8px 12px', textAlign: 'left', color: COLORS.text, fontWeight: 'bold' }}>{h}</th>
                   ))}
                 </tr>
@@ -364,6 +369,11 @@ function Patients() {
                     <td style={{ padding: '8px 12px' }}>{p.prescriptions}</td>
                     <td style={{ padding: '8px 12px', fontWeight: 'bold', color: p.has_alert ? '#D32F2F' : '#2E7D32' }}>
                       {p.has_alert ? 'ALERT' : 'OK'}
+                    </td>
+                    <td style={{ padding: '8px 12px', color: '#D32F2F', fontSize: 12 }}>
+                      {p.predicted_complications && p.predicted_complications.length > 0
+                        ? p.predicted_complications.join(', ')
+                        : <span style={{ color: COLORS.subtext }}>None</span>}
                     </td>
                     <td style={{ padding: '8px 12px' }}>
                       <Btn small onClick={() => setSelected(p)}>View Record</Btn>

@@ -982,3 +982,35 @@ class Alert:
                 f"Acknowledged By: {self.acknowledged_by.name if self.acknowledged_by else 'None'}\n"
                 f"Flags:\n{flag_lines}")
 
+
+def predict_complications(reading, flags):
+    """Basic rule-based check for likely complications from a single vitals reading."""
+    predictions = []
+
+    hr   = reading["heart_rate"]
+    bp_s = reading["blood_pressure_systolic"]
+    bp_d = reading["blood_pressure_diastolic"]
+    o2   = reading["oxygen_level"]
+    temp = reading["temperature"]
+
+    if o2 < 92:
+        predictions.append("Risk of Hypoxia / Respiratory Failure")
+    elif hr > 100 and o2 < 95:
+        predictions.append("Risk of Respiratory Distress")
+
+    if bp_s > 140 and hr > 100:
+        predictions.append("Risk of Hypertensive Crisis")
+
+    if bp_s < 90:
+        predictions.append("Risk of Shock / Hypotension")
+
+    if temp > 38 and hr > 100:
+        predictions.append("Risk of Sepsis / Infection")
+    elif temp > 37.2:
+        predictions.append("Risk of Fever-related Complication")
+
+    if len(flags) >= 4:
+        predictions.append("Risk of Multi-organ Complication")
+
+    return predictions
+
