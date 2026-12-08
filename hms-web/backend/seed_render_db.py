@@ -23,7 +23,7 @@ import random
 from datetime import datetime, timedelta
 
 # ---- CONFIG ----
-DATABASE_URL = "postgresql://hms_wgbv_user:cbvKheGXmM8458FuGghqh2nDKl6rupHe@dpg-d8oe5aflk1mc7395koj0-a.singapore-postgres.render.com/hms_wgbv"
+DATABASE_URL = os.environ["DATABASE_URL"]
 CSV_PATH     = "healthcare_dataset.csv"
 LIMIT        = 100
 
